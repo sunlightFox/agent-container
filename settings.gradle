@@ -1,0 +1,16 @@
+pluginManagement {
+    repositories {
+        maven { url 'file:///home/hatch/workspace/agent-container-v02/work/local-maven' }
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        maven { url 'file:///home/hatch/workspace/agent-container-v02/work/local-maven' }
+    }
+}
+rootProject.name = "NewBlackbox"
+include ':app'
+include(":black-reflection")
+include(":compiler")
+include ':Bcore'

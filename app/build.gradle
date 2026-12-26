@@ -1,0 +1,63 @@
+// Agent容器 v0.4.9 宿主壳（补 x86/x86_64 native 库，模拟器可跑）（自带 Agent）（自有代码）。集成方式：以 NewBlackbox 为根工程，
+// 用本 app 模块替换上游 app 壳（保留 :Bcore / :black-reflection / :compiler）。
+// 上游：https://github.com/ALEX5402/NewBlackbox  commit 89b59836c66f173756a4ae258cf379a957649820
+// 许可证：Apache-2.0（保留上游 LICENSE 与署名）。
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.lucian.agentcontainer'
+    compileSdk 35
+    ndkVersion '29.0.14206865'
+    defaultConfig {
+        applicationId 'com.lucian.agentcontainer'
+        minSdk 26
+        // 引擎兼容建议：宿主 targetSdk 28
+        targetSdk 28
+        versionCode 15
+        versionName '0.4.11'
+        splits {
+            abi {
+                enable true
+                reset()
+                include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                universalApk true
+            }
+        }
+    }
+    signingConfigs {
+        // 固定签名保证可覆盖安装；keystore 不随源码分发，
+        // 用环境变量 AGENT_KEYSTORE/AGENT_STORE_PASSWORD/AGENT_KEY_ALIAS/
+        // AGENT_KEY_PASSWORD 指向本机 keystore（本地默认 ../debug.keystore）。
+        debug {
+            storeFile file(System.getenv('AGENT_KEYSTORE') ?: '../debug.keystore')
+            storePassword System.getenv('AGENT_STORE_PASSWORD') ?: 'android'
+            keyAlias System.getenv('AGENT_KEY_ALIAS') ?: 'androiddebugkey'
+            keyPassword System.getenv('AGENT_KEY_PASSWORD') ?: 'android'
+        }
+    }
+    buildTypes {
+        debug { minifyEnabled false; signingConfig signingConfigs.debug }
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    packaging {
+        jniLibs { excludes.add('**/libandroidx.graphics.path.so') }
+    }
+}
+
+dependencies {
+    // 虚拟化引擎（上游模块，Apache-2.0）
+    implementation project(':Bcore')
+    // Koog 1.5.0 (JetBrains, Apache-2.0) harness 内核：Agent 循环/工具/多模型
+    implementation 'ai.koog:agents-core:1.5.0'
+    implementation 'ai.koog:agents-features-event-handler:1.5.0'
+    implementation 'ai.koog:prompt-executor-openai-client:1.5.0'
+    implementation 'ai.koog:http-client-okhttp:1.5.0'
+    // 兼容垫片 Coroutines_jvmKt 编译期引用（Koog 已传递引入同版本，显式声明防传递变更）
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+}
