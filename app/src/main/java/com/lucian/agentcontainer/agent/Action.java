@@ -31,13 +31,15 @@ public final class Action {
             "snapshot", "key",
             // v0.4.11 Chrome 爬虫通用动作（BrowserSkill 目录）
             "open_url", "web_search", "extract", "forward", "reload",
+            "tabs", "download", "fill_form", "install_apk", "download_apk",
             "send_broadcast", "call_provider", "grant_permission", "read_guest_file", "list_guest_dir"));
 
     /** 危险词：出现在目标控件文字/输入内容/广播 action/provider op 中时，执行前必须用户确认。 */
     private static final String[] DANGER_WORDS = {
             "发送", "支付", "付款", "转账", "删除", "发布", "提交订单", "下单", "购买", "提现",
             "注销", "解绑", "清空", "格式化", "send", "pay", "delete", "publish", "transfer",
-            "checkout", "purchase", "withdraw", "remove account"
+            "checkout", "purchase", "withdraw", "remove account",
+            "提交", "仍然下载", "安装", "下载", "克隆", "submit", "install"
     };
 
     public static Action parse(String modelOutput) {
@@ -85,8 +87,17 @@ public final class Action {
                     throw new IllegalArgumentException("click 需要 index/text/id 之一");
                 break;
             case "input":
-                if (index < 0 && id.isEmpty() && text.isEmpty())
-                    throw new IllegalArgumentException("input 需要 index/id 且 text 为输入内容");
+            case "fill_form":
+                if (index < 0 && id.isEmpty())
+                    throw new IllegalArgumentException(type + " 需要 index/id 且 text 为输入内容");
+                break;
+            case "install_apk":
+            case "download_apk":
+                if (uri.isEmpty()) uri = text.trim();
+                if (uri.isEmpty()) throw new IllegalArgumentException(type + " 需要 uri（官方 APK 链接）");
+                break;
+            case "tabs":
+            case "download":
                 break;
             case "open_page":
                 if (page.isEmpty()) throw new IllegalArgumentException("open_page 需要 page");
@@ -151,6 +162,9 @@ public final class Action {
     public boolean isDangerous(String targetText) {
         if ("call_provider".equals(type) && !"query".equals(op)) return true;
         if ("grant_permission".equals(type)) return true;
+        if ("install_apk".equals(type) || "download_apk".equals(type)
+                || "download".equals(type)) return true;
+        if (targetText != null && targetText.trim().equalsIgnoreCase("Keep")) return true;
         return containsDangerWord(text + " " + (targetText == null ? "" : targetText) + " " + component);
     }
 

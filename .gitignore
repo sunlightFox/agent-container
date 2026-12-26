@@ -22,3 +22,5 @@
 .cxx
 local.properties
 /app/release/
+*.keystore
+*.jks

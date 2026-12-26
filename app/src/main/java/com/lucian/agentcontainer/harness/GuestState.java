@@ -16,6 +16,7 @@ public final class GuestState {
         INSTALL_FAILED("装入失败", "✕"),
         CRASHED("启动崩溃", "⚠"),
         ABI_WARN("ABI 警告", "!"),
+        BITNESS("32位库不可用", "32"),
         TRANSLATED("转译运行", "⇄"),
         UI_BLANK("UI 不出", "◐"),
         ANR("ANR 卡死", "⏳"),
@@ -28,9 +29,19 @@ public final class GuestState {
     }
 
     public static final class Entry {
+        /** 展示/动态槽：UI_BLANK/ANR/CRASHED/INSTALL_FAILED/HOST_GONE 优先，
+         *  无动态问题时回落 abi 槽。 */
         public State state = State.OK;
+        /** v0.4.17 双槽：ABI 形态持久槽（TRANSLATED/ABI_WARN/BITNESS），
+         *  snapshot 的 UI 判定不得覆写它（G1：第二次归因丢转译证据）。 */
+        public State abi = State.OK;
+        /** 装入槽：INSTALL_FAILED/HOST_GONE 持久，UI 判定不得覆写重试资格。 */
+        public State install = State.OK;
         public String reason = "";
         public long ts;
+        public boolean isAbi(State s) {
+            return s == State.TRANSLATED || s == State.ABI_WARN || s == State.BITNESS;
+        }
         Entry() {}
         Entry(State s, String r, long ts) { state = s; reason = r == null ? "" : r; this.ts = ts; }
     }
@@ -40,7 +51,7 @@ public final class GuestState {
         if (text == null) return out;
         for (String line : text.split("\n")) {
             if (line.trim().isEmpty()) continue;
-            String[] p = line.split("\\|", 4);
+            String[] p = line.split("\\|", 6);
             if (p.length < 2) continue;
             Entry e = new Entry();
             try { e.state = State.valueOf(p[1].trim()); } catch (Exception ex) { continue; }
@@ -48,6 +59,12 @@ public final class GuestState {
                 try { e.ts = Long.parseLong(p[2].trim()); } catch (Exception ignored) {}
             }
             if (p.length > 3) e.reason = unescape(p[3]);
+            // v0.4.17 新格式第 5/6 段 abi/install；旧格式从 state 推导
+            if (p.length > 4) { try { e.abi = State.valueOf(p[4].trim()); } catch (Exception ignored) {} }
+            if (p.length > 5) { try { e.install = State.valueOf(p[5].trim()); } catch (Exception ignored) {} }
+            if (e.abi == State.OK && e.isAbi(e.state)) e.abi = e.state;
+            if (e.install == State.OK && (e.state == State.INSTALL_FAILED
+                    || e.state == State.HOST_GONE)) e.install = e.state;
             out.put(p[0].trim(), e);
         }
         return out;
@@ -56,25 +73,50 @@ public final class GuestState {
     public static String encode(Map<String, Entry> map) {
         StringBuilder sb = new StringBuilder();
         if (map != null) for (Map.Entry<String, Entry> en : map.entrySet()) {
-            if (en.getValue() == null || en.getValue().state == State.OK) continue;
-            sb.append(en.getKey()).append('|').append(en.getValue().state.name())
-              .append('|').append(en.getValue().ts)
-              .append('|').append(escape(en.getValue().reason)).append('\n');
+            Entry e = en.getValue();
+            if (e == null || (e.state == State.OK && e.abi == State.OK
+                    && e.install == State.OK)) continue;
+            sb.append(en.getKey()).append('|').append(e.state.name())
+              .append('|').append(e.ts)
+              .append('|').append(escape(e.reason))
+              .append('|').append(e.abi.name())
+              .append('|').append(e.install.name()).append('\n');
         }
         return sb.toString();
     }
 
     public static void put(Map<String, Entry> map, String pkg, State s, String reason, long now) {
-        if (pkg == null || pkg.isEmpty()) return;
-        if (s == State.OK) map.remove(pkg);
-        else map.put(pkg, new Entry(s, reason, now));
+        if (pkg == null || pkg.isEmpty() || s == null) return;
+        Entry e = map.get(pkg);
+        if (e == null) { e = new Entry(); map.put(pkg, e); }
+        if (s == State.OK) {
+            // 只清动态/装入槽，ABI 形态保留；全清才删条目
+            e.install = State.OK;
+            e.state = e.abi;
+            e.reason = reason == null ? "" : reason;
+            e.ts = now;
+            if (e.abi == State.OK) map.remove(pkg);
+            return;
+        }
+        if (e.isAbi(s)) {
+            e.abi = s;
+            if (e.state == State.OK || e.isAbi(e.state)) e.state = s;
+        } else if (s == State.INSTALL_FAILED || s == State.HOST_GONE) {
+            e.install = s;
+            e.state = s;
+        } else {
+            e.state = s; // UI_BLANK/ANR/CRASHED/FROZEN 动态槽，不动 abi/install
+        }
+        e.reason = reason == null ? "" : reason;
+        e.ts = now;
     }
 
     /** 从装入结果文本推断状态：失败→INSTALL_FAILED，ABI 警告→ABI_WARN，转译→TRANSLATED。 */
     public static State fromInstallResult(String resultText) {
-        if (resultText == null) return State.OK;
-        if (resultText.contains("装入失败") || resultText.contains("克隆失败")) return State.INSTALL_FAILED;
-        if (resultText.contains("BITNESS_MISMATCH")) return State.ABI_WARN;
+        if (resultText == null || resultText.trim().isEmpty()) return State.INSTALL_FAILED;
+        boolean success = resultText.contains("装入完成") || resultText.contains("克隆完成");
+        if (!success) return State.INSTALL_FAILED;
+        if (resultText.contains("BITNESS_MISMATCH")) return State.BITNESS;
         if (resultText.contains("TRANSLATED")) return State.TRANSLATED;
         if (resultText.contains("ABI 警告")) return State.ABI_WARN;
         return State.OK;

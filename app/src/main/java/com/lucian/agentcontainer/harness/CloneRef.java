@@ -152,4 +152,10 @@ public final class CloneRef {
         }
         return sb.toString();
     }
+
+    /** 克隆候选判定（v0.4.12）：第三方应用全列；系统应用只列有桌面入口的
+     *  （Chrome 等系统/更新系统应用须能勾选，无入口系统组件不列）。 */
+    public static boolean isCloneCandidate(boolean systemApp, boolean launchable) {
+        return !systemApp || launchable;
+    }
 }

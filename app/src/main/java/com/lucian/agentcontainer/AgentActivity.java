@@ -63,6 +63,14 @@ public class AgentActivity extends Activity {
     private volatile HarnessTools.Env currentEnv;
     private String pendingAttachmentText = "";
     private String pendingAttachmentName = "";
+    // Figma27 附件预览：多图/文件可删，发送时合并进消息
+    static final class Attachment {
+        String name; String text; java.io.File file; boolean image;
+    }
+    private final java.util.List<Attachment> attachments = new java.util.ArrayList<>();
+    private LinearLayout attachmentStrip;
+    private LinearLayout homeView;
+    private final java.util.Set<String> approvedKinds = new java.util.HashSet<>();
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -116,7 +124,7 @@ public class AgentActivity extends Activity {
     // ---------------- UI ----------------
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(Ui.SURFACE); // FAF9F5
         LinearLayout col = Ui.col(this);
 
         LinearLayout top = Ui.row(this);
@@ -148,37 +156,52 @@ public class AgentActivity extends Activity {
         contextLine.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), Ui.dp(this, 4));
         col.addView(contextLine, Ui.lpw(this, 0));
 
+        // 附件预览条（27）：输入框上方横排缩略图/文件芯片，可删
+        attachmentStrip = Ui.row(this);
+        attachmentStrip.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), 0);
+        attachmentStrip.setVisibility(View.GONE);
+        android.widget.HorizontalScrollView stripScroll =
+                new android.widget.HorizontalScrollView(this);
+        stripScroll.addView(attachmentStrip);
+        col.addView(stripScroll, Ui.lpw(this, 0));
+
+        // Figma24 输入框：浅灰圆角容器内 ＋ / 输入 / 语音 / 黑色发送
         LinearLayout inputBar = Ui.row(this);
-        inputBar.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 12));
-        inputBar.addView(iconBtn("＋", v -> plusMenu()));
+        inputBar.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 16), Ui.dp(this, 14));
+        LinearLayout pill = Ui.row(this);
+        pill.setBackground(Ui.round(
+                com.lucian.agentcontainer.harness.DesignTokens.INPUT_BG, 26, this));
+        pill.setPadding(Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+        pill.addView(iconBtn("＋", v -> plusMenu()));
         input = new EditText(this);
-        input.setHint("让 Agent 做点什么…");
+        input.setHint(com.lucian.agentcontainer.harness.DesignTokens.INPUT_HINT);
         input.setTextSize(15);
         input.setTextColor(Ui.INK);
         input.setHintTextColor(Ui.FAINT);
-        input.setBackground(Ui.roundStroke(Ui.SURFACE, Ui.LINE, 22, this));
-        input.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
+        input.setBackgroundColor(Color.TRANSPARENT);
+        input.setPadding(Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10));
         input.setMaxLines(4);
-        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, -2, 1);
-        ip.leftMargin = Ui.dp(this, 4);
-        ip.rightMargin = Ui.dp(this, 4);
-        inputBar.addView(input, ip);
-        inputBar.addView(iconBtn("🎙", v -> voiceInput()));
+        pill.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        pill.addView(iconBtn("🎙", v -> voicePanel()));
         sendBtn = new Button(this);
         sendBtn.setText("↑");
         sendBtn.setTextSize(18);
         sendBtn.setTextColor(Color.WHITE);
-        sendBtn.setBackground(Ui.round(Ui.ACCENT, 22, this));
+        sendBtn.setBackground(Ui.round(Ui.INK, 22, this)); // 黑色发送按钮
         sendBtn.setMinWidth(Ui.dp(this, 44));
         sendBtn.setMinHeight(Ui.dp(this, 44));
         sendBtn.setOnClickListener(v -> {
             if (running) stopCurrent();
             else {
                 String text = input.getText().toString().trim();
-                if (!text.isEmpty()) { input.setText(""); submit(text); }
+                if (!text.isEmpty() || !attachments.isEmpty()) {
+                    input.setText("");
+                    submit(text.isEmpty() ? "（见附件）" : text);
+                }
             }
         });
-        inputBar.addView(sendBtn, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        pill.addView(sendBtn, new LinearLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        inputBar.addView(pill, new LinearLayout.LayoutParams(-1, -2));
         col.addView(inputBar, Ui.lpw(this, 0));
         root.addView(col, new FrameLayout.LayoutParams(-1, -1));
 
@@ -214,11 +237,12 @@ public class AgentActivity extends Activity {
         scrim.setOnClickListener(v -> drawer.setVisibility(View.GONE));
         wrap.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout panel = Ui.col(this);
-        panel.setBackgroundColor(Color.WHITE);
+        panel.setBackgroundColor(Ui.SURFACE);
         panel.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
         LinearLayout head = Ui.row(this);
         head.addView(Ui.text(this, "会话", 18, Ui.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        Button add = Ui.pill(this, "＋ 新建", true);
+        Button add = Ui.pill(this, "＋ 新会话", true);
+        add.setBackground(Ui.round(Ui.INK, 16, this)); // 23 黑按钮
         add.setOnClickListener(v -> { drawer.setVisibility(View.GONE); newSession(); });
         head.addView(add);
         panel.addView(head, Ui.lpw(this, 0));
@@ -233,6 +257,22 @@ public class AgentActivity extends Activity {
         drawerList = Ui.col(this);
         sv.addView(drawerList, new ScrollView.LayoutParams(-1, -2));
         panel.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(divider(), Ui.lpw(this, 8));
+        LinearLayout userRow = Ui.row(this);
+        userRow.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 4));
+        TextView avatar = Ui.text(this, "✦", 16, Color.WHITE, true);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(Ui.round(Ui.ACCENT, 16, this));
+        userRow.addView(avatar, new LinearLayout.LayoutParams(Ui.dp(this, 32), Ui.dp(this, 32)));
+        TextView uname = Ui.text(this, "本机用户", 15, Ui.INK, true);
+        uname.setPadding(Ui.dp(this, 10), 0, 0, 0);
+        userRow.addView(uname, new LinearLayout.LayoutParams(0, -2, 1));
+        Button gear = iconBtn("⚙", v -> {
+            drawer.setVisibility(View.GONE);
+            startActivity(new Intent(this, ManageActivity.class).putExtra("page", "settings"));
+        });
+        userRow.addView(gear);
+        panel.addView(userRow, Ui.lpw(this, 0));
         FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(Ui.dp(this, 300), -1);
         pp.gravity = Gravity.START;
         wrap.addView(panel, pp);
@@ -338,7 +378,7 @@ public class AgentActivity extends Activity {
                 + (profiles.apiKey(p).isEmpty() ? " · 未配 Key（本地命令）" : ""));
         contextLine.setText((targetPkg.isEmpty() ? "未选目标 App（＋里选）"
                 : "目标：" + GuestApps.label(this, targetPkg))
-                + (pendingAttachmentName.isEmpty() ? "" : " · 附件：" + pendingAttachmentName));
+                + (attachments.isEmpty() ? "" : " · 附件 " + attachments.size() + " 个"));
     }
 
     // ---------------- 消息渲染 ----------------
@@ -349,10 +389,7 @@ public class AgentActivity extends Activity {
             merged.add(new Object[]{m.at, new String[]{m.role, m.content, String.valueOf(m.at)}});
         for (String[] tc : store.toolCalls(sessionId)) merged.add(new Object[]{Long.parseLong(tc[4]), tc});
         merged.sort((a, b) -> Long.compare((Long) a[0], (Long) b[0]));
-        if (merged.isEmpty()) {
-            addSystem("我是容器里的 Agent。装入 App 后让我操作它，也可以直接聊、写文件、查资料、记记忆。");
-            addAssistant("试试：\n- 打开记账 App 记一笔 35 元午餐\n- 把这周的工作整理成周报存到工作区\n- /帮助 查看无模型时的本地命令");
-        }
+        if (merged.isEmpty()) addHome(); // Figma24 首页空态
         for (Object[] e : merged) {
             String[] row = (String[]) e[1];
             if (row.length == 3) {
@@ -366,9 +403,84 @@ public class AgentActivity extends Activity {
         scrollToBottom();
     }
 
+    /** Figma24 首页：大字问候 + 建议胶囊（点按填入不自动发送）。 */
+    private void addHome() {
+        homeView = Ui.col(this);
+        homeView.setPadding(Ui.dp(this, 4), Ui.dp(this, 72), Ui.dp(this, 4), 0);
+        TextView big = Ui.text(this,
+                com.lucian.agentcontainer.harness.DesignTokens.HOME_GREETING,
+                com.lucian.agentcontainer.harness.DesignTokens.HOME_TITLE, Ui.INK, true);
+        homeView.addView(big);
+        homeView.addView(Ui.text(this, "操作容器里的 App、查资料、整理文件，都可以直接说。",
+                14, Ui.MUTED, false), Ui.lpw(this, 10));
+        LinearLayout chips1 = Ui.row(this);
+        LinearLayout chips2 = Ui.row(this);
+        String[] sug = com.lucian.agentcontainer.harness.DesignTokens.HOME_SUGGESTIONS;
+        for (int i = 0; i < sug.length; i++) {
+            Button chip = new Button(this);
+            chip.setText(sug[i]);
+            chip.setTextSize(13);
+            chip.setAllCaps(false);
+            chip.setTextColor(Ui.INK);
+            chip.setBackground(Ui.roundStroke(Color.WHITE, Ui.LINE,
+                    com.lucian.agentcontainer.harness.DesignTokens.CHIP_RADIUS, this));
+            chip.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8));
+            String text = sug[i];
+            chip.setOnClickListener(v -> { input.setText(text); input.setSelection(text.length()); });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
+            cp.rightMargin = Ui.dp(this, 8);
+            (i < 2 ? chips1 : chips2).addView(chip, cp);
+        }
+        homeView.addView(chips1, Ui.lpw(this, 28));
+        homeView.addView(chips2, Ui.lpw(this, 10));
+        messages.addView(homeView, Ui.lpw(this, 0));
+    }
+
+    /** Figma27 附件预览条重绘：图片缩略图 / 文件芯片，均带删除。 */
+    private void renderAttachments() {
+        if (attachmentStrip == null) return;
+        attachmentStrip.removeAllViews();
+        attachmentStrip.setVisibility(attachments.isEmpty() ? View.GONE : View.VISIBLE);
+        for (Attachment a : new java.util.ArrayList<>(attachments)) {
+            LinearLayout cell = Ui.col(this);
+            cell.setBackground(Ui.roundStroke(Color.WHITE, Ui.LINE, 14, this));
+            cell.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+            if (a.image && a.file != null && a.file.exists()) {
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                android.graphics.BitmapFactory.Options o =
+                        new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = 4;
+                iv.setImageBitmap(android.graphics.BitmapFactory.decodeFile(
+                        a.file.getAbsolutePath(), o));
+                int th = Ui.dp(this, com.lucian.agentcontainer.harness.DesignTokens.THUMB);
+                cell.addView(iv, new LinearLayout.LayoutParams(th, th));
+            } else {
+                cell.addView(Ui.text(this, "📄", 28, Ui.MUTED, false));
+            }
+            TextView label = Ui.text(this, com.lucian.agentcontainer.harness.DesignTokens
+                    .attachmentLabel(a.name, a.file == null ? 0 : a.file.length(), a.image),
+                    11, Ui.MUTED, false);
+            label.setMaxLines(2);
+            label.setMaxWidth(Ui.dp(this, 120));
+            cell.addView(label, Ui.lpw(this, 4));
+            Button del = new Button(this);
+            del.setText("✕ 删除");
+            del.setTextSize(12);
+            del.setAllCaps(false);
+            del.setTextColor(Ui.ACCENT);
+            del.setBackgroundColor(Color.TRANSPARENT);
+            del.setOnClickListener(v -> { attachments.remove(a); renderAttachments(); updateHeader(); });
+            cell.addView(del);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
+            cp.rightMargin = Ui.dp(this, 8);
+            attachmentStrip.addView(cell, cp);
+        }
+    }
+
     private void addUser(String text) {
         TextView t = Ui.text(this, text, 15, Ui.INK, false);
-        t.setBackground(Ui.round(Ui.SURFACE, 16, this));
+        t.setBackground(Ui.round(com.lucian.agentcontainer.harness.DesignTokens.USER_BUBBLE, 18, this));
         t.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 14), Ui.dp(this, 9));
         LinearLayout wrap = Ui.row(this);
         wrap.setGravity(Gravity.END);
@@ -638,13 +750,23 @@ public class AgentActivity extends Activity {
     }
 
     private void plusMenu() {
-        String[] ops = {"添加附件（图片/文件）", "装入应用", "选择目标 App", "切换模型"};
+        // Figma26 取舍：照片/文件真接系统选择器（多选），拍照真接相机缩略图
+        String[] ops = com.lucian.agentcontainer.harness.DesignTokens.PLUS_MENU;
         new AlertDialog.Builder(this).setTitle("添加").setItems(ops, (d, which) -> {
-            if (which == 0) pickAttachment();
-            else if (which == 1) installDialog();
-            else if (which == 2) targetDialog();
+            if (which == 0) pickAttachment("image/*");
+            else if (which == 1) takePhoto();
+            else if (which == 2) pickAttachment("*/*");
+            else if (which == 3) installDialog();
+            else if (which == 4) targetDialog();
             else modelDialog();
         }).show();
+    }
+
+    private void takePhoto() {
+        try {
+            Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            startActivityForResult(i, 45);
+        } catch (Exception e) { toast("本机无可用相机应用"); }
     }
 
     private void targetDialog() {
@@ -681,55 +803,194 @@ public class AgentActivity extends Activity {
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 startActivityForResult(i, 42);
             } else if (which == 1) {
-                List<android.content.pm.ApplicationInfo> user = GuestApps.cloneCandidates(this);
-                String[] labels = new String[user.size()];
-                boolean[] checked = new boolean[user.size()];
-                java.util.Set<String> already = GuestApps.cloneRefs(this).keySet();
-                for (int i = 0; i < user.size(); i++) {
-                    labels[i] = user.get(i).loadLabel(getPackageManager())
-                            + "（" + user.get(i).packageName + "）"
-                            + (already.contains(user.get(i).packageName) ? " · 已在容器" : "");
-                    checked[i] = already.contains(user.get(i).packageName);
-                }
-                new AlertDialog.Builder(this)
-                        .setTitle("勾选克隆（引用真机包不复制，未选不进）")
-                        .setMultiChoiceItems(labels, checked,
-                                (dd, idx, isChecked) -> checked[idx] = isChecked)
-                        .setPositiveButton("克隆所选", (dd, w) -> {
-                            java.util.List<android.content.pm.ApplicationInfo> sel =
-                                    new java.util.ArrayList<>();
-                            for (int i = 0; i < user.size(); i++)
-                                if (checked[i] && !already.contains(user.get(i).packageName))
-                                    sel.add(user.get(i));
-                            if (sel.isEmpty()) { toast("未勾选新应用，未克隆任何 App"); return; }
-                            background(() -> {
-                                StringBuilder sb = new StringBuilder();
-                                for (android.content.pm.ApplicationInfo a : sel)
-                                    sb.append(GuestApps.installCloneRef(this, a)).append("\n");
-                                return sb.toString().trim();
-                            });
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
+                ClonePickerDialog.show(this, sel -> background(() -> {
+                    StringBuilder sb = new StringBuilder();
+                    for (android.content.pm.ApplicationInfo a : sel)
+                        sb.append(GuestApps.installCloneRef(this, a)).append("\n");
+                    return sb.toString().trim();
+                }), this::toast);
             } else background(() -> GuestApps.installGuestDemo(this));
         }).show();
     }
 
-    private void pickAttachment() {
+    private void pickAttachment() { pickAttachment("*/*"); }
+
+    private void pickAttachment(String type) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.setType("*/*");
+        i.setType(type);
         i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true); // 27 多图/多文件
         startActivityForResult(i, 43);
     }
 
-    private void voiceInput() {
-        try {
+    private void voiceInput() { voicePanel(); }
+
+    /**
+     * Figma28 语音：波形+计时+取消/完成+转文字可编辑。
+     * 真接通道：系统 SpeechRecognizer 实时转写（RMS 驱动波形）；
+     * 本机无识别服务时降级 MediaRecorder 真录音存附件并如实标注未转写，
+     * 不做假转写。需 RECORD_AUDIO 运行时权限。
+     */
+    private void voicePanel() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 46);
+            toast("请先允许录音权限，再点语音");
+            return;
+        }
+        LinearLayout box = Ui.col(this);
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 4));
+        TextView timer = Ui.text(this, "00:00", 22, Ui.INK, true);
+        timer.setGravity(Gravity.CENTER);
+        box.addView(timer);
+        WaveView wave = new WaveView(this);
+        box.addView(wave, new LinearLayout.LayoutParams(-1, Ui.dp(this, 72)));
+        EditText transcript = Ui.input(this, "转写文字（可编辑）", "");
+        transcript.setSingleLine(false);
+        transcript.setMinLines(2);
+        box.addView(transcript, Ui.lpw(this, 10));
+        boolean canRecognize = android.speech.SpeechRecognizer.isRecognitionAvailable(this);
+        TextView hint = Ui.text(this, canRecognize
+                ? "正在聆听，系统语音识别实时转写…"
+                : "本机无语音识别服务：将录音存为附件（未转写，不冒充已转文字）",
+                12, Ui.MUTED, false);
+        box.addView(hint, Ui.lpw(this, 8));
+
+        long[] started = {System.currentTimeMillis()};
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        Runnable tick = new Runnable() {
+            public void run() {
+                timer.setText(com.lucian.agentcontainer.harness.DesignTokens
+                        .formatTimer(System.currentTimeMillis() - started[0]));
+                handler.postDelayed(this, 250);
+            }
+        };
+        handler.post(tick);
+
+        final android.speech.SpeechRecognizer[] recognizer = {null};
+        final android.media.MediaRecorder[] recorder = {null};
+        final File[] audioFile = {null};
+        Runnable stopAll = () -> {
+            handler.removeCallbacks(tick);
+            if (recognizer[0] != null) {
+                try { recognizer[0].stopListening(); recognizer[0].destroy(); }
+                catch (Exception ignored) {}
+                recognizer[0] = null;
+            }
+            if (recorder[0] != null) {
+                try { recorder[0].stop(); } catch (Exception ignored) {}
+                try { recorder[0].release(); } catch (Exception ignored) {}
+                recorder[0] = null;
+            }
+        };
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("语音输入").setView(box)
+                .setNegativeButton("取消", (d, w) -> {
+                    stopAll.run();
+                    if (audioFile[0] != null) audioFile[0].delete();
+                })
+                .setPositiveButton("完成", (d, w) -> {
+                    stopAll.run();
+                    String text = transcript.getText().toString().trim();
+                    if (!text.isEmpty()) {
+                        input.setText(text);
+                        input.setSelection(text.length());
+                    } else if (audioFile[0] != null && audioFile[0].exists()
+                            && audioFile[0].length() > 0) {
+                        addAttachment(audioFile[0].getName(), audioFile[0]);
+                        toast("录音已存附件（未转写）");
+                    } else toast("没有录到内容");
+                })
+                .setOnCancelListener(d -> stopAll.run())
+                .create();
+        dialog.show();
+        Button pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (pos != null) pos.setTextColor(Ui.ACCENT);
+
+        if (canRecognize) {
+            recognizer[0] = android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer[0].setRecognitionListener(new android.speech.RecognitionListener() {
+                public void onReadyForSpeech(Bundle params) {}
+                public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float rmsdB) {
+                    wave.push(com.lucian.agentcontainer.harness.DesignTokens.waveformLevel(rmsdB));
+                }
+                public void onBufferReceived(byte[] buffer) {}
+                public void onEndOfSpeech() { hint.setText("识别结束，可编辑后点完成"); }
+                public void onError(int error) {
+                    hint.setText("语音识别出错（代码 " + error + "），可手动输入或取消重试");
+                }
+                public void onResults(Bundle results) {
+                    java.util.ArrayList<String> r = results.getStringArrayList(
+                            android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null && !r.isEmpty()) transcript.setText(r.get(0));
+                }
+                public void onPartialResults(Bundle partial) {
+                    java.util.ArrayList<String> r = partial.getStringArrayList(
+                            android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    if (r != null && !r.isEmpty()) transcript.setText(r.get(0));
+                }
+                public void onEvent(int eventType, Bundle params) {}
+            });
             Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-            startActivityForResult(i, 44);
-        } catch (Exception e) {
-            toast("本机无可用语音识别服务");
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            recognizer[0].startListening(i);
+        } else {
+            try {
+                File dir = new File(getFilesDir(), "workspace/attachments");
+                dir.mkdirs();
+                audioFile[0] = new File(dir, "voice-" + System.currentTimeMillis() + ".m4a");
+                recorder[0] = new android.media.MediaRecorder();
+                recorder[0].setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+                recorder[0].setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+                recorder[0].setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+                recorder[0].setOutputFile(audioFile[0].getAbsolutePath());
+                recorder[0].prepare();
+                recorder[0].start();
+                Runnable amp = new Runnable() {
+                    public void run() {
+                        if (recorder[0] == null) return;
+                        int max = 0;
+                        try { max = recorder[0].getMaxAmplitude(); } catch (Exception ignored) {}
+                        wave.push(Math.max(0.08f, Math.min(1f, max / 12000f)));
+                        handler.postDelayed(this, 120);
+                    }
+                };
+                handler.post(amp);
+            } catch (Exception e) {
+                hint.setText("录音启动失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 28 波形视图：陶土柱条，push 追加电平。 */
+    static final class WaveView extends View {
+        private final java.util.List<Float> levels = new java.util.ArrayList<>();
+        WaveView(android.content.Context c) { super(c); }
+        void push(float v) {
+            levels.add(v);
+            if (levels.size() > 48) levels.remove(0);
+            invalidate();
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setColor(Ui.ACCENT);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            float w = getWidth(), h = getHeight();
+            int n = Math.max(levels.size(), 1);
+            float step = w / 48f;
+            paint.setStrokeWidth(Math.max(3f, step * 0.45f));
+            for (int i = 0; i < n; i++) {
+                float lv = levels.isEmpty() ? 0.08f : levels.get(i);
+                float bh = Math.max(6f, lv * h * 0.9f);
+                float x = step * i + step / 2;
+                canvas.drawLine(x, (h - bh) / 2, x, (h + bh) / 2, paint);
+            }
         }
     }
 
@@ -741,6 +1002,36 @@ public class AgentActivity extends Activity {
             if (results != null && !results.isEmpty()) input.setText(results.get(0));
             return;
         }
+        if (req == 45) { // 拍照缩略图存工作区并入附件预览
+            Object thumb = data.getExtras() == null ? null : data.getExtras().get("data");
+            if (thumb instanceof android.graphics.Bitmap) {
+                android.graphics.Bitmap bmp = (android.graphics.Bitmap) thumb;
+                new Thread(() -> {
+                    try {
+                        File dir = new File(getFilesDir(), "workspace/attachments");
+                        dir.mkdirs();
+                        String name = "photo-" + System.currentTimeMillis() + ".jpg";
+                        File out = new File(dir, name);
+                        try (FileOutputStream fos = new FileOutputStream(out)) {
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, fos);
+                        }
+                        runOnUiThread(() -> addAttachment(name, out));
+                    } catch (Exception e) {
+                        runOnUiThread(() -> toast("拍照保存失败：" + e.getMessage()));
+                    }
+                }).start();
+            } else toast("相机未返回照片");
+            return;
+        }
+        if (req == 43) { // 多选 ClipData 或单选
+            java.util.List<Uri> uris = new java.util.ArrayList<>();
+            if (data.getClipData() != null)
+                for (int i = 0; i < data.getClipData().getItemCount(); i++)
+                    uris.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) uris.add(data.getData());
+            for (Uri u : uris) importAttachment(u);
+            return;
+        }
         Uri uri = data.getData();
         if (uri == null) return;
         if (req == 42) {
@@ -749,35 +1040,42 @@ public class AgentActivity extends Activity {
                 copyUri(uri, out);
                 return GuestApps.installApkFile(this, out);
             });
-        } else if (req == 43) {
-            new Thread(() -> {
-                try {
-                    String name = queryName(uri);
-                    File dir = new File(getFilesDir(), "workspace/attachments");
-                    dir.mkdirs();
-                    File out = new File(dir, name);
-                    copyUri(uri, out);
-                    String text;
-                    if (isTextFile(name)) {
-                        byte[] bytes = java.nio.file.Files.readAllBytes(out.toPath());
-                        text = new String(bytes, 0, Math.min(bytes.length, 20000),
-                                java.nio.charset.StandardCharsets.UTF_8);
-                    } else if (isImage(name)) {
-                        text = "（图片附件 " + name + " 已存入工作区 attachments/；图片理解取决于所配模型是否支持多模态）";
-                    } else {
-                        text = "（附件 " + name + " 已存入工作区 attachments/，可用 file_read 读文本类文件）";
-                    }
-                    runOnUiThread(() -> {
-                        pendingAttachmentName = name;
-                        pendingAttachmentText = text;
-                        updateHeader();
-                        toast("附件已添加：" + name);
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> toast("附件添加失败：" + e.getMessage()));
-                }
-            }).start();
         }
+    }
+
+    private void importAttachment(Uri uri) {
+        new Thread(() -> {
+            try {
+                String name = queryName(uri);
+                File dir = new File(getFilesDir(), "workspace/attachments");
+                dir.mkdirs();
+                File out = new File(dir, name);
+                copyUri(uri, out);
+                runOnUiThread(() -> addAttachment(name, out));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("附件添加失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void addAttachment(String name, File out) {
+        Attachment a = new Attachment();
+        a.name = name; a.file = out; a.image = isImage(name);
+        if (isTextFile(name)) {
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(out.toPath());
+                a.text = new String(bytes, 0, Math.min(bytes.length, 20000),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Exception e) { a.text = "（文本附件读取失败：" + e.getMessage() + "）"; }
+        } else if (a.image) {
+            a.text = "（图片附件 " + name + " 已存入工作区 attachments/；图片理解取决于所配模型是否支持多模态）";
+        } else {
+            a.text = "（附件 " + name + " 已存入工作区 attachments/，可用 file_read 读文本类文件）";
+        }
+        attachments.add(a);
+        renderAttachments();
+        updateHeader();
+        toast("附件已添加：" + name);
     }
 
     private void copyUri(Uri uri, File out) throws Exception {
@@ -823,10 +1121,17 @@ public class AgentActivity extends Activity {
 
     // ---------------- 执行 ----------------
     private void submit(String text) {
-        String full = pendingAttachmentText.isEmpty() ? text
-                : text + "\n\n[附件 " + pendingAttachmentName + "]\n" + pendingAttachmentText;
+        StringBuilder att = new StringBuilder();
+        for (Attachment a : attachments)
+            att.append("\n\n[附件 ").append(a.name).append("]\n").append(a.text);
+        String full = text + att;
+        attachments.clear();
+        renderAttachments();
         pendingAttachmentText = "";
         pendingAttachmentName = "";
+        if (homeView != null && homeView.getParent() != null) {
+            messages.removeView(homeView); homeView = null;
+        }
         store.addMessage(sessionId, "user", text);
         SessionLogic.Session s = store.session(sessionId);
         if (s != null && (s.title.equals("新会话") || s.title.isEmpty()))
@@ -1003,15 +1308,27 @@ public class AgentActivity extends Activity {
         AtomicBoolean answer = new AtomicBoolean(false);
         final AlertDialog[] dialogRef = new AlertDialog[1];
         runOnUiThread(() -> {
+            // 审批可控（29）：同类记住模式下本会话已批准的同类动作不再弹；
+            // 装入/付款类 detail 含「装入/付款」永不记住，每次确认。
+            boolean rememberable = !"每次确认".equals(store.kv("approval_mode", "每次确认"))
+                    && !detail.contains("装入") && !detail.contains("付款");
+            if (rememberable && approvedKinds.contains(title)) { latch.countDown(); answer.set(true); return; }
             AlertDialog d = new AlertDialog.Builder(this)
                     .setTitle("⚠ " + title)
-                    .setMessage(detail)
-                    .setPositiveButton("确认执行", (dd, w) -> { answer.set(true); latch.countDown(); })
-                    .setNegativeButton("取消（不修改）", (dd, w) -> latch.countDown())
+                    .setMessage(detail + (rememberable ? "\n（同类记住：本会话同类动作不再询问，可在设置改回每次确认）" : ""))
+                    .setPositiveButton("允许一次", (dd, w) -> {
+                        answer.set(true); approvedKinds.add(title); latch.countDown();
+                    })
+                    .setNegativeButton("拒绝", (dd, w) -> latch.countDown())
                     .setOnCancelListener(dd -> latch.countDown())
                     .create();
             dialogRef[0] = d;
             d.show();
+            // Figma25 陶土强调：允许按钮陶土、拒绝灰
+            Button pos = d.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pos != null) pos.setTextColor(Ui.ACCENT);
+            Button neg = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (neg != null) neg.setTextColor(Ui.MUTED);
         });
         boolean inTime;
         try {

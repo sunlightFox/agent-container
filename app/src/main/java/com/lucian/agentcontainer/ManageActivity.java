@@ -42,7 +42,7 @@ public class ManageActivity extends Activity {
 
     private void buildUi() {
         LinearLayout col = Ui.col(this);
-        col.setBackgroundColor(Color.WHITE);
+        col.setBackgroundColor(Ui.SURFACE); // 25 暖白
         LinearLayout top = Ui.row(this);
         top.setPadding(Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 6));
         Button back = new Button(this);
@@ -56,7 +56,7 @@ public class ManageActivity extends Activity {
         col.addView(top, Ui.lpw(this, 0));
         LinearLayout tabs = Ui.row(this);
         tabs.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 14), Ui.dp(this, 8));
-        String[][] defs = {{"models", "模型"}, {"harness", "技能·记忆"}, {"caps", "权限能力"}, {"logs", "日志"}};
+        String[][] defs = {{"settings", "设置"}, {"models", "模型"}, {"harness", "技能·记忆"}, {"caps", "权限能力"}, {"logs", "日志"}};
         for (String[] d : defs) {
             Button b = Ui.pill(this, d[1], page.equals(d[0]));
             b.setOnClickListener(v -> { page = d[0]; buildUi(); render(); });
@@ -76,6 +76,7 @@ public class ManageActivity extends Activity {
     private void render() {
         content.removeAllViews();
         switch (page) {
+            case "settings": renderSettings(); break;
             case "harness": renderHarness(); break;
             case "caps": renderCaps(); break;
             case "logs": renderLogs(); break;
@@ -97,7 +98,7 @@ public class ManageActivity extends Activity {
 
     private LinearLayout card() {
         LinearLayout c = Ui.col(this);
-        c.setBackground(Ui.round(Ui.SURFACE, 14, this));
+        c.setBackground(Ui.roundStroke(Color.WHITE, Ui.LINE, 16, this));
         c.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
         content.addView(c, Ui.lpw(this, 10));
         return c;
@@ -107,17 +108,32 @@ public class ManageActivity extends Activity {
     private void renderModels() {
         heading("模型（多 profile，Key 加密存本机）");
         note("OpenAI 格式 /chat/completions。Key 用 AndroidKeyStore AES-GCM 加密、掩码显示、不写日志。内核 Koog 1.5.0。");
+        long defaultId = 0;
+        try { defaultId = Long.parseLong(store.kv("default_profile", "0")); }
+        catch (Exception ignored) {}
         for (ModelProfiles.Profile p : profiles.profiles()) {
             LinearLayout c = card();
-            c.addView(Ui.text(this, p.name + " · " + p.model, 15, Ui.INK, true));
+            boolean isDefault = p.id == defaultId
+                    || (defaultId == 0 && p == profiles.profiles().get(0));
+            c.addView(Ui.text(this, (isDefault ? "● " : "○ ") + p.name + " · " + p.model
+                    + (isDefault ? "（默认）" : ""), 15, Ui.INK, true));
             c.addView(Ui.text(this, p.baseUrl + "\nKey：" + (profiles.apiKey(p).isEmpty() ? "未填" : profiles.maskedKey(p)), 13, Ui.MUTED, false),
                     Ui.lpw(this, 4));
+            TextView testResult = Ui.text(this, "", 13, Ui.MUTED, false);
             LinearLayout row = Ui.row(this);
+            Button use = Ui.pill(this, "设为默认", false);
+            use.setOnClickListener(v -> {
+                store.kvPut("default_profile", String.valueOf(p.id));
+                render(); toast("已设为默认模型：" + p.name);
+            });
+            row.addView(use);
             Button edit = Ui.pill(this, "编辑", false);
             edit.setOnClickListener(v -> editProfile(p));
-            row.addView(edit);
+            LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(-2, -2);
+            ep.leftMargin = Ui.dp(this, 8);
+            row.addView(edit, ep);
             Button test = Ui.pill(this, "测试连接", false);
-            test.setOnClickListener(v -> testProfile(p));
+            test.setOnClickListener(v -> testProfile(p, testResult));
             LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
             tp.leftMargin = Ui.dp(this, 8);
             row.addView(test, tp);
@@ -130,8 +146,9 @@ public class ManageActivity extends Activity {
             dp2.leftMargin = Ui.dp(this, 8);
             row.addView(del, dp2);
             c.addView(row, Ui.lpw(this, 10));
+            c.addView(testResult, Ui.lpw(this, 6));
         }
-        Button add = Ui.pill(this, "＋ 添加模型", true);
+        Button add = Ui.pill(this, "＋ 添加自定义模型", true);
         add.setOnClickListener(v -> editProfile(null));
         content.addView(add, Ui.lpw(this, 12));
 
@@ -192,15 +209,144 @@ public class ManageActivity extends Activity {
                 .setNegativeButton("取消", null).show();
     }
 
-    private void testProfile(ModelProfiles.Profile p) {
-        toast("测试中…");
+    private void testProfile(ModelProfiles.Profile p) { testProfile(p, null); }
+
+    private void testProfile(ModelProfiles.Profile p, TextView out) {
+        if (out != null) out.setText("测试连接中…");
+        else toast("测试中…");
         new Thread(() -> {
             String r;
             try { r = new OpenAiModel(p.baseUrl, profiles.apiKey(p), p.model).testConnection(); }
             catch (Exception e) { r = "连接失败：" + e.getMessage(); }
             String msg = r;
-            runOnUiThread(() -> toast(msg));
+            runOnUiThread(() -> { if (out != null) out.setText(msg); toast(msg); });
         }).start();
+    }
+
+    // ---------------- 设置（Figma29） ----------------
+    private void renderSettings() {
+        heading("模型与 API");
+        ModelProfiles.Profile def = profiles.profile(0);
+        try {
+            long did = Long.parseLong(store.kv("default_profile", "0"));
+            if (did > 0) def = profiles.profile(did);
+        } catch (Exception ignored) {}
+        LinearLayout mc = card();
+        mc.addView(Ui.text(this, def.name + " · " + def.model, 15, Ui.INK, true));
+        mc.addView(Ui.text(this, def.baseUrl + "\nKey："
+                + (profiles.apiKey(def).isEmpty() ? "未配置" : profiles.maskedKey(def))
+                + "（掩码显示，AndroidKeyStore AES-GCM 加密存本机，不写日志）",
+                13, Ui.MUTED, false), Ui.lpw(this, 4));
+        Button goModels = Ui.pill(this, "切换 / 自定义模型与 Key", true);
+        goModels.setOnClickListener(v -> { page = "models"; buildUi(); render(); });
+        mc.addView(goModels, Ui.lpw(this, 10));
+
+        heading("远程控制");
+        com.lucian.agentcontainer.remote.RemoteServer rs =
+                com.lucian.agentcontainer.remote.RemoteServer.get(this);
+        LinearLayout rc = card();
+        rc.addView(Ui.text(this, rs.statusText(), 14, Ui.INK, false));
+        rc.addView(Ui.text(this, "开启后同局域网设备凭配对令牌发指令；危险动作仍在本机确认，60s 超时拒绝。令牌只显示一次。",
+                13, Ui.MUTED, false), Ui.lpw(this, 4));
+        LinearLayout rrow = Ui.row(this);
+        Button toggle = Ui.pill(this, rs.isRunning() ? "关闭远程" : "开启远程", true);
+        toggle.setOnClickListener(v -> {
+            if (rs.isRunning()) { rs.stop(); render(); toast("远程已关闭"); }
+            else {
+                com.lucian.agentcontainer.remote.RemoteServer.StartResult sr = rs.start();
+                if (sr.ok) {
+                    new AlertDialog.Builder(this).setTitle("远程控制已开启")
+                            .setMessage(sr.message + "\n配对令牌（只显示一次）：\n" + sr.token)
+                            .setPositiveButton("已记录，关闭", (d, w) -> render()).show();
+                } else toast(sr.message);
+            }
+        });
+        rrow.addView(toggle);
+        Button revoke = Ui.pill(this, "撤销令牌", false);
+        revoke.setOnClickListener(v -> { rs.revoke(); render(); toast("令牌已撤销"); });
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-2, -2);
+        rp.leftMargin = Ui.dp(this, 8);
+        rrow.addView(revoke, rp);
+        rc.addView(rrow, Ui.lpw(this, 10));
+
+        heading("审批可控");
+        LinearLayout ac = card();
+        String mode = store.kv("approval_mode", "每次确认");
+        ac.addView(Ui.text(this, "危险动作审批：" + mode, 15, Ui.INK, true));
+        ac.addView(Ui.text(this, "每次确认=所有危险动作逐次弹卡；同类记住=本会话同类动作批准一次后不再问（装入/付款永不记住）。拒绝不是失败，步骤会标注已跳过。",
+                13, Ui.MUTED, false), Ui.lpw(this, 4));
+        LinearLayout arow = Ui.row(this);
+        for (String m : new String[]{"每次确认", "同类记住"}) {
+            Button b = Ui.pill(this, m, m.equals(mode));
+            b.setOnClickListener(v -> { store.kvPut("approval_mode", m); render(); });
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+            bp.rightMargin = Ui.dp(this, 8);
+            arow.addView(b, bp);
+        }
+        ac.addView(arow, Ui.lpw(this, 10));
+
+        heading("外观");
+        LinearLayout oc = card();
+        String appearance = store.kv("appearance", "暖白");
+        oc.addView(Ui.text(this, "主题：" + appearance + "（Claude 暖白 + 陶土橙）", 15, Ui.INK, true));
+        oc.addView(Ui.text(this, "当前提供暖白/纯白两种浅色；深色主题未实现，不做假开关。桌面跟随宿主壁纸不变。",
+                13, Ui.MUTED, false), Ui.lpw(this, 4));
+        LinearLayout orow = Ui.row(this);
+        for (String m : new String[]{"暖白", "纯白"}) {
+            Button b = Ui.pill(this, m, m.equals(appearance));
+            b.setOnClickListener(v -> { store.kvPut("appearance", m); buildUi(); render(); });
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+            bp.rightMargin = Ui.dp(this, 8);
+            orow.addView(b, bp);
+        }
+        oc.addView(orow, Ui.lpw(this, 10));
+
+        heading("清除数据");
+        LinearLayout cc = card();
+        cc.addView(Ui.text(this, "只清容器内数据，不动宿主原 App。", 13, Ui.MUTED, false));
+        LinearLayout crow = Ui.row(this);
+        Button clearMem = Ui.pill(this, "清空记忆", false);
+        clearMem.setOnClickListener(v -> confirmClear("清空全部跨会话记忆？",
+                () -> { store.clearMemories(); toast("记忆已清空"); }));
+        crow.addView(clearMem);
+        Button clearLog = Ui.pill(this, "清空日志", false);
+        clearLog.setOnClickListener(v -> confirmClear("清空运行日志？",
+                () -> { AppLog.clear(); toast("日志已清空"); }));
+        LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(-2, -2);
+        cp2.leftMargin = Ui.dp(this, 8);
+        crow.addView(clearLog, cp2);
+        Button clearAtt = Ui.pill(this, "清附件缓存", false);
+        clearAtt.setOnClickListener(v -> confirmClear("删除工作区 attachments/ 全部附件？",
+                () -> toast("已删附件 " + deleteDir(new File(getFilesDir(), "workspace/attachments")) + " 个")));
+        LinearLayout.LayoutParams cp3 = new LinearLayout.LayoutParams(-2, -2);
+        cp3.leftMargin = Ui.dp(this, 8);
+        crow.addView(clearAtt, cp3);
+        cc.addView(crow, Ui.lpw(this, 10));
+
+        heading("关于");
+        LinearLayout about = card();
+        String ver = "?";
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            ver = pi.versionName + "（versionCode " + pi.versionCode + "）";
+        } catch (Exception ignored) {}
+        about.addView(Ui.text(this, "Agent 容器 " + ver + "\n引擎：" + Engine.status()
+                + "\n虚拟化引擎 NewBlackbox（Apache-2.0）；模型内核 Koog 1.5.0。"
+                + "\nKey/令牌加密或哈希存储，不写日志、不进源码包。", 13, Ui.MUTED, false));
+    }
+
+    private void confirmClear(String msg, Runnable action) {
+        new AlertDialog.Builder(this).setTitle("确认清除").setMessage(msg)
+                .setPositiveButton("确认清除", (d, w) -> action.run())
+                .setNegativeButton("取消", null).show();
+    }
+
+    private int deleteDir(File dir) {
+        int n = 0;
+        File[] kids = dir.listFiles();
+        if (kids != null) for (File k : kids) if (k.isFile() && k.delete()) n++;
+        return n;
     }
 
     // ---------------- 技能/记忆/定时/文件 ----------------

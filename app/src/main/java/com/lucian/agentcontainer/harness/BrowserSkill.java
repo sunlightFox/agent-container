@@ -38,6 +38,44 @@ public final class BrowserSkill {
             "com.chrome.canary", "com.google.android.apps.chrome"
     };
 
+    /** Chromium FirstRunFlowSequencer 官方 extra：带此 extra 的 VIEW intent
+     *  跳过 FRE（checkIfFirstRunIsNecessary 返回 null），不登录不同步。
+     *  guest 内 FRE spinner 等 native/policy/child-account 三路回调，
+     *  虚拟化环境下 child/policy 回调可能永不返回，故 open_url 必须带。 */
+    public static final String SKIP_FRE_EXTRA = "skip_first_run_experience";
+
+    public static boolean isChromeFamily(String pkg) {
+        if (pkg == null) return false;
+        for (String p : BROWSER_PKGS) if (p.equals(pkg.trim())) return true;
+        return false;
+    }
+
+    /** 下载确认按钮候选（Keep/仍然下载/Download 弹窗），顺序即优先级。 */
+    public static final String[] DOWNLOAD_CONFIRM_TEXTS = {
+            "Download anyway", "仍然下载", "Keep", "保留文件", "Download", "下载"};
+
+    /** Chrome 首启偏好预置（guest FRE spinner 等 policy/child 回调永不返回时）：
+     *  first_run_flow=true 为 Chromium FIRST_RUN_FLOW_COMPLETE 键值，
+     *  表示 FRE 已完成（不登录不同步）。合并进现有 shared_prefs XML，
+     *  已有同名键则改值，无则插入；xml 为空生成最小 map。 */
+    public static String mergeFirstRunPrefs(String xml) {
+        String[] keys = {"first_run_flow", "lightweight_first_run_flow"};
+        String out = (xml == null || !xml.contains("</map>"))
+                ? "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n"
+                : xml;
+        for (String k : keys) {
+            java.util.regex.Pattern pat = java.util.regex.Pattern.compile(
+                    "<boolean name=\"" + k + "\" value=\"(?:true|false)\"\\s*/>");
+            if (pat.matcher(out).find())
+                out = pat.matcher(out).replaceAll(
+                        "<boolean name=\"" + k + "\" value=\"true\" />");
+            else
+                out = out.replace("</map>",
+                        "    <boolean name=\"" + k + "\" value=\"true\" />\n</map>");
+        }
+        return out;
+    }
+
     public static boolean isBrowser(String pkg) {
         if (pkg == null) return false;
         for (String p : BROWSER_PKGS) if (p.equals(pkg.trim())) return true;
@@ -65,7 +103,7 @@ public final class BrowserSkill {
         if (s.isEmpty() || s.contains(" ") || s.contains("\n")) return false;
         String low = s.toLowerCase();
         if (low.startsWith("http://") || low.startsWith("https://")) return true;
-        if (low.startsWith("localhost") || IP_LIKE.matcher(s).matches()) return true;
+        if (isLocalhost(s) || isValidIpv4Host(s)) return true;
         return HOST_LIKE.matcher(s).matches();
     }
 
@@ -78,8 +116,33 @@ public final class BrowserSkill {
         String s = input.trim();
         String low = s.toLowerCase();
         if (low.startsWith("http://") || low.startsWith("https://")) return s;
-        if (low.startsWith("localhost") || IP_LIKE.matcher(s).matches()) return "http://" + s;
+        if (isLocalhost(s) || isValidIpv4Host(s)) return "http://" + s;
         return "https://" + s;
+    }
+
+    static boolean isLocalhost(String s) {
+        String h = s.toLowerCase();
+        return h.equals("localhost") || h.startsWith("localhost:") || h.startsWith("localhost/");
+    }
+    static boolean isValidIpv4Host(String s) {
+        if (!IP_LIKE.matcher(s).matches()) return false;
+        String host = s.split("[:/?#]")[0];
+        for (String part : host.split("\\.")) {
+            try { int v = Integer.parseInt(part); if (v < 0 || v > 255) return false; }
+            catch (Exception e) { return false; }
+        }
+        return true;
+    }
+    /** omnibox host 与目标 host 精确/子域比对（子串不算吻合）。 */
+    public static boolean hostMatches(String omnibox, String targetUrl) {
+        String target = hostOf(targetUrl == null ? "" : targetUrl).toLowerCase();
+        if (target.isEmpty() || omnibox == null) return false;
+        String o = omnibox.trim().toLowerCase();
+        String oh = hostOf(o.contains("://") ? o : "https://" + o);
+        if (oh.isEmpty()) oh = o.split("[:/?#]")[0];
+        String t = target.startsWith("www.") ? target.substring(4) : target;
+        String h = oh.startsWith("www.") ? oh.substring(4) : oh;
+        return h.equals(t) || h.endsWith("." + t);
     }
 
     /** 通用搜索 URL（引擎可换，不写死单站结果页结构）。 */
@@ -92,7 +155,9 @@ public final class BrowserSkill {
             case "bing": return "https://www.bing.com/search?q=" + q;
             case "duckduckgo": case "ddg": return "https://duckduckgo.com/?q=" + q;
             case "baidu": return "https://www.baidu.com/s?wd=" + q;
-            default: return "https://www.google.com/search?q=" + q;
+            case "": case "google": return "https://www.google.com/search?q=" + q;
+            default: throw new IllegalArgumentException(
+                    "未知搜索引擎「" + engine + "」，可选 google/bing/duckduckgo/baidu");
         }
     }
 
@@ -147,7 +212,7 @@ public final class BrowserSkill {
             "Allow", "Block", "允许", "阻止", "notifications", "通知权限"
     };
     public static final String[] DOWNLOAD_MARKERS = {
-            "Download anyway", "仍然下载", "下载文件", "Keep", "保留文件",
+            "Download anyway", "仍然下载", "下载文件", "保留文件",
             "This type of file can harm", "此类文件可能会损害"
     };
     public static final String[] NTP_MARKERS = {
@@ -170,8 +235,9 @@ public final class BrowserSkill {
         flatten(root, flat);
         for (Node n : flat) {
             String id = n.id == null ? "" : n.id.toLowerCase();
-            if (n.visible && (id.contains("url_bar") || id.contains("search_box")
-                    || id.equals("url_bar") || id.contains("omnibox"))) return n;
+            if (n.visible && (id.equals("url_bar") || id.equals("search_box")
+                    || id.endsWith("/url_bar") || id.endsWith(":id/url_bar")
+                    || id.equals("omnibox"))) return n;
         }
         Node best = null; int bestW = 0;
         for (Node n : flat) {
@@ -211,17 +277,20 @@ public final class BrowserSkill {
         boolean permSite = false;
         for (String t : texts) if (t != null && (t.contains("location") || t.contains("位置")
                 || t.contains("notifications") || t.contains("通知"))) permSite = true;
-        if (permSite && firstHit(texts, new String[]{"Allow", "Block", "允许", "阻止"}) != null
-                && omni.isEmpty())
+        if (permSite && firstHit(texts, new String[]{"Allow", "Block", "允许", "阻止"}) != null)
             return new PageState(PageKind.PERMISSION_PROMPT, "站点权限弹窗（允许/阻止）", omni);
         if (findByDesc(root, TAB_SWITCHER_DESCS) != null && texts.size() > 3
-                && firstHit(texts, new String[]{"New tab", "新标签页", "Close tab", "关闭标签"}) != null
-                && omni.isEmpty())
+                && firstHit(texts, new String[]{"New tab", "新标签页", "Close tab", "关闭标签"}) != null)
             return new PageState(PageKind.TAB_SWITCHER, "标签切换界面", omni);
-        if (firstHit(texts, new String[]{"New tab", "新标签页", "History", "历史记录",
-                "Downloads", "下载内容", "Bookmarks", "书签", "Settings", "设置"}) != null
-                && omni.isEmpty() && findOmnibox(root) == null)
-            return new PageState(PageKind.MENU, "浏览器菜单已展开", omni);
+        int menuHits = 0;
+        for (String m : new String[]{"New tab", "新标签页", "History", "历史记录",
+                "Downloads", "下载内容", "Bookmarks", "书签", "Settings", "设置"})
+            if (firstHit(texts, new String[]{m}) != null) menuHits++;
+        if (menuHits >= 3 && (omni.isEmpty() || !isUrlLike(omni)))
+            return new PageState(PageKind.MENU, "浏览器菜单已展开（命中 " + menuHits + " 项）", omni);
+        if ((hit = firstHit(texts, new String[]{"Sign in to Chrome", "登录 Chrome",
+                "登录以同步", "Sign in to sync"})) != null)
+            return new PageState(PageKind.SIGNIN_PROMPT, "登录提示「" + hit + "」（不登录继续）", omni);
         if (!omni.isEmpty() && (isUrlLike(omni) || omni.contains(".")))
             return new PageState(PageKind.WEB, "omnibox 显示当前站点", omni);
         if ((hit = firstHit(texts, NTP_MARKERS)) != null)
@@ -229,8 +298,16 @@ public final class BrowserSkill {
         if ((hit = firstHit(texts, new String[]{"Sign in to Chrome", "登录 Chrome",
                 "登录以同步", "Sign in to sync"})) != null)
             return new PageState(PageKind.SIGNIN_PROMPT, "登录提示「" + hit + "」（不登录继续）", omni);
-        if ((hit = firstHit(texts, WELCOME_MARKERS)) != null)
-            return new PageState(PageKind.WELCOME, "欢迎页特征「" + hit + "」（未找到跳过项）", omni);
+        if ((hit = firstHit(texts, WELCOME_MARKERS)) != null) {
+            boolean spinner = false;
+            List<Node> flatW = new ArrayList<>(); flatten(root, flatW);
+            for (Node n : flatW)
+                if (n.id != null && n.id.contains("fre_native_and_policy_load_progress_spinner"))
+                    spinner = true;
+            return new PageState(PageKind.WELCOME, "欢迎页特征「" + hit + "」（未找到跳过项"
+                    + (spinner ? "；欢迎页仍在加载 native/policy（spinner 在树中），"
+                            + "跳过按钮尚未出现，等加载完成或查网络/Play 服务" : "") + "）", omni);
+        }
         return new PageState(PageKind.UNKNOWN,
                 "无强特征（activity=" + (activity == null ? "" : activity)
                         + "，控件文字 " + texts.size() + " 条）", omni);
@@ -243,7 +320,7 @@ public final class BrowserSkill {
         flatten(root, flat);
         for (String w : WELCOME_SKIP_TEXTS) {
             for (Node n : flat) {
-                if (!n.visible) continue;
+                if (!n.visible || !n.clickable) continue;
                 String t = n.text == null ? "" : n.text.trim();
                 String d = n.desc == null ? "" : n.desc.trim();
                 if ((t.equals(w) || d.equals(w)) && !isNeverAutoClick(t + " " + d)) return n;
@@ -263,7 +340,11 @@ public final class BrowserSkill {
         if (text == null) return false;
         // 「不使用账号」含「账号」但不是登录动作，先放行跳过词
         for (String w : WELCOME_SKIP_TEXTS) if (text.trim().equals(w)) return false;
-        for (String w : NEVER_AUTO_CLICK) if (text.contains(w)) return true;
+        String stripped = text;
+        for (String w : new String[]{"不使用账号", "无需账号", "暂不登录", "不登录",
+                "Use without an account", "without an account"})
+            stripped = stripped.replace(w, "");
+        for (String w : NEVER_AUTO_CLICK) if (stripped.contains(w)) return true;
         return false;
     }
 
@@ -303,7 +384,21 @@ public final class BrowserSkill {
         if (root == null) return out;
         List<Node> flat = new ArrayList<>();
         flatten(root, flat);
-        for (Node n : flat) if (n.visible && n.editable) out.add(n);
+        Node omni = null;
+        // 只排除 id 明确的 omnibox，宽 EditText 兜底识别不得误杀表单字段
+        List<Node> flat0 = new ArrayList<>(); flatten(root, flat0);
+        for (Node n : flat0) {
+            String id = n.id == null ? "" : n.id.toLowerCase();
+            if (id.equals("url_bar") || id.equals("search_box")) { omni = n; break; }
+        }
+        for (Node n : flat) {
+            if (!n.visible || !n.editable || !n.enabled) continue;
+            if (n == omni) continue;
+            String id = n.id == null ? "" : n.id.toLowerCase();
+            String d = n.desc == null ? "" : n.desc;
+            if (id.contains("password") || d.contains("密码")) continue; // 密码框不自动填
+            out.add(n);
+        }
         return out;
     }
 
@@ -352,7 +447,9 @@ public final class BrowserSkill {
             + "|<meta[^>]+content\\s*=\\s*[\"'](.*?)[\"'][^>]*(?:name|property)\\s*=\\s*[\"'](?:description|og:description)[\"']");
     private static final Pattern HEADING_P = Pattern.compile("(?is)<h([1-3])[^>]*>(.*?)</h\\1>");
     private static final Pattern LINK_P = Pattern.compile(
-            "(?is)<a\\s[^>]*href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')[^>]*>(.*?)</a>");
+            "(?is)<a\\s[^>]*href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>(.*?)</a>");
+    private static final Pattern BASE_P = Pattern.compile(
+            "(?is)<base\\s[^>]*href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))");
 
     /** HTML 结构化提取：标题/描述/h1-h3/链接（相对 href 按 base 绝对化、去重）/正文。 */
     public static Extract extractHtml(String html, String baseUrl) {
@@ -372,18 +469,30 @@ public final class BrowserSkill {
             String h = "h" + hm.group(1) + " " + cleanText(hm.group(2));
             if (h.length() > 3 && seenH.add(h)) ex.headings.add(h);
         }
+        String effBase = baseUrl;
+        Matcher bm = BASE_P.matcher(html);
+        if (bm.find()) {
+            String bh = bm.group(1) != null ? bm.group(1)
+                    : bm.group(2) != null ? bm.group(2) : bm.group(3);
+            String abs = bh == null ? null : resolveHref(baseUrl, decodeEntities(bh.trim()));
+            if (abs != null) effBase = abs;
+        }
         Matcher lm = LINK_P.matcher(html);
         Set<String> seenHref = new LinkedHashSet<>();
         while (lm.find() && ex.links.size() < 200) {
-            String href = lm.group(1) != null ? lm.group(1) : lm.group(2);
+            String href = lm.group(1) != null ? lm.group(1)
+                    : lm.group(2) != null ? lm.group(2) : lm.group(3);
             if (href == null) continue;
             href = decodeEntities(href.trim());
             String low = href.toLowerCase();
             if (href.isEmpty() || href.startsWith("#") || low.startsWith("javascript:")
-                    || low.startsWith("data:")) continue;
-            String abs = resolveHref(baseUrl, href);
+                    || low.startsWith("data:") || low.startsWith("mailto:")
+                    || low.startsWith("tel:") || low.startsWith("sms:")) continue;
+            String abs = resolveHref(effBase, href);
+            if (abs != null && !abs.toLowerCase().startsWith("http://")
+                    && !abs.toLowerCase().startsWith("https://")) continue;
             if (abs == null || !seenHref.add(abs)) continue;
-            ex.links.add(new Link(cleanText(lm.group(3)), abs));
+            ex.links.add(new Link(cleanText(lm.group(4)), abs));
         }
         ex.text = htmlToText(html);
         return ex;
@@ -418,9 +527,21 @@ public final class BrowserSkill {
 
     public static String decodeEntities(String s) {
         if (s == null) return "";
-        return s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
-                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
-                .replace("&apos;", "'");
+        String out = s.replace("&nbsp;", " ").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+        Matcher m = Pattern.compile("&#(x[0-9a-fA-F]+|\\d+);").matcher(out);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            try {
+                String g = m.group(1);
+                int cp = g.startsWith("x") ? Integer.parseInt(g.substring(1), 16)
+                        : Integer.parseInt(g);
+                m.appendReplacement(sb, Matcher.quoteReplacement(
+                        new String(Character.toChars(cp))));
+            } catch (Exception e) { m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0))); }
+        }
+        m.appendTail(sb);
+        return sb.toString().replace("&amp;", "&"); // &amp; 最后解，防 &amp;lt; 双重解码
     }
 
     /** 控件树侧提取（外壳文字/表单/可点项），与 HTML 提取互补并标注。 */
@@ -459,11 +580,11 @@ public final class BrowserSkill {
         m.put("back", "{\"action\":\"back\"} 后退");
         m.put("forward", "{\"action\":\"forward\"} 前进（工具栏/菜单候选）");
         m.put("reload", "{\"action\":\"reload\"} 刷新（菜单候选）");
-        m.put("tabs", "点标签切换按钮看标签列表（click desc=Switch or close tabs/切换或关闭标签页），新标签走菜单 New tab");
-        m.put("click_link", "extract 拿到链接后 open_url 该 href，或 snapshot 后 click 对应控件 index/text");
-        m.put("fill_form", "snapshot 找表单字段 index 后 input；提交类按钮是危险动作需确认");
-        m.put("download", "下载提示出现时 snapshot 确认；Keep/仍然下载 需用户确认后 click，不自动下载");
-        m.put("find", "extract 后在正文/链接里定位关键词；页面内查找走菜单 Find in page");
+        m.put("tabs", "{\"action\":\"tabs\"} 点标签切换按钮并判定标签界面；{\"action\":\"tabs\",\"text\":\"New tab\"} 菜单新标签");
+        m.put("click_link", "extract 拿到链接后 open_url 该 href（无独立动作，避免目录与执行面不一致）");
+        m.put("fill_form", "{\"action\":\"fill_form\",\"index\":2,\"text\":\"值\"} 填外壳表单字段（网页表单自绘不在树，密码框不填）；提交需确认");
+        m.put("download", "{\"action\":\"download\"} 下载提示确认后点 Keep/仍然下载（危险动作需用户确认），并列 guest 下载目录校验落盘");
+        m.put("find", "extract 后在正文/链接里定位关键词（无独立动作）");
         return m;
     }
 

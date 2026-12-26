@@ -65,6 +65,19 @@ public class PackageManagerCompat {
         pi.sharedUserId = p.mSharedUserId;
         pi.sharedUserLabel = p.mSharedUserLabel;
         pi.applicationInfo = generateApplicationInfo(p, flags, state, userId);
+        // v0.4.16：splitNames 不再恒 null，按 split 文件名推导
+        // （split_config.arm64_v8a.apk -> config.arm64_v8a）。
+        if (pi.applicationInfo != null && pi.applicationInfo.splitSourceDirs != null
+                && pi.applicationInfo.splitSourceDirs.length > 0) {
+            String[] names = new String[pi.applicationInfo.splitSourceDirs.length];
+            for (int i = 0; i < names.length; i++) {
+                String fn = new java.io.File(pi.applicationInfo.splitSourceDirs[i]).getName();
+                if (fn.endsWith(".apk")) fn = fn.substring(0, fn.length() - 4);
+                if (fn.startsWith("split_")) fn = fn.substring("split_".length());
+                names[i] = fn;
+            }
+            pi.splitNames = names;
+        }
 
         pi.firstInstallTime = firstInstallTime;
         pi.lastUpdateTime = lastUpdateTime;
@@ -293,33 +306,100 @@ public class PackageManagerCompat {
             p.applicationInfo = BlackBoxCore.getPackageManager()
                     .getPackageArchiveInfo(sourceDir, 0).applicationInfo;
         }
+        // v0.4.16 克隆引用自愈：旧版 fixJar 抹掉的 sharedLibraryFiles
+        // 会随 BPackageSettings 持久化，升级后仍缺 trichrome 等共享库。
+        // 生成时向宿主 PM 现查刷新共享库/split/nativeLibraryDir。
+        if (p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+            try {
+                ApplicationInfo hostAi = BlackBoxCore.getPackageManager()
+                        .getApplicationInfo(p.packageName, 0);
+                if (hostAi != null) {
+                    if (hostAi.sharedLibraryFiles != null) {
+                        p.applicationInfo.sharedLibraryFiles = hostAi.sharedLibraryFiles.clone();
+                    }
+                    if (hostAi.splitSourceDirs != null) {
+                        p.applicationInfo.splitSourceDirs = hostAi.splitSourceDirs.clone();
+                    }
+                    if (hostAi.splitPublicSourceDirs != null) {
+                        p.applicationInfo.splitPublicSourceDirs = hostAi.splitPublicSourceDirs.clone();
+                    }
+                    if (hostAi.nativeLibraryDir != null) {
+                        p.applicationInfo.nativeLibraryDir = hostAi.nativeLibraryDir;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
         ai.dataDir = BEnvironment.getDataDir(ai.packageName, userId).getAbsolutePath();
-        if (!p.installOption.isFlag(InstallOption.FLAG_SYSTEM)) {
+        boolean cloneRef = p.installOption.isFlag(InstallOption.FLAG_SYSTEM);
+        if (!cloneRef) {
             ai.nativeLibraryDir = BEnvironment.getAppLibDir(ai.packageName).getAbsolutePath();
         }
         ai.processName = BPackageManagerService.fixProcessName(p.packageName, ai.packageName);
         ai.publicSourceDir = sourceDir;
         ai.sourceDir = sourceDir;
         ai.uid = p.mExtras.appId;
+        // v0.4.16 split 显式注入：克隆时宿主 applicationInfo 的
+        // splitSourceDirs/splitPublicSourceDirs 原样保留并显式赋值，
+        // 不再只靠拷贝残留（LoadedApk/resources 据此加载 split）。
+        try {
+            if (p.applicationInfo.splitSourceDirs != null) {
+                ai.splitSourceDirs = p.applicationInfo.splitSourceDirs.clone();
+            }
+            if (p.applicationInfo.splitPublicSourceDirs != null) {
+                ai.splitPublicSourceDirs = p.applicationInfo.splitPublicSourceDirs.clone();
+            }
+        } catch (Throwable ignored) {}
 
 
         if (BuildCompat.isL()) {
             // v0.4.7：primaryCpuAbi 用 guest 最佳 ABI 而非宿主 CPU_ABI。
             // x86_64 模拟器上 arm64 guest 若标 x86_64，类加载器按 lib/x86_64 找库、
             // 转译层不介入；标 arm64-v8a 才能走 libndk_translation。ARM 真机不变。
+            // v0.4.16：克隆引用保留宿主 PM 已选 primaryCpuAbi（库可能在
+            // 共享库/split 里，base-only 扫描会误覆盖，如 Chrome 的
+            // libmonochrome 在 TrichromeLibrary 共享库）；文件装入扫
+            // base+全部 split 的最佳 ABI。secondary 异位宽清除。
+            String hostPrimary = null;
+            try { hostPrimary = BRApplicationInfoL.get(p.applicationInfo).primaryCpuAbi(); }
+            catch (Throwable ignored) {}
             String guestAbi = null;
+            if (cloneRef && hostPrimary != null && !hostPrimary.isEmpty()) {
+                guestAbi = hostPrimary;
+            } else {
+                java.util.List<String> candidates = new java.util.ArrayList<>();
+                try {
+                    if (sourceDir != null) {
+                        String b = top.niunaijun.blackbox.utils.AbiUtils.bestAbi(new java.io.File(sourceDir));
+                        if (b != null) candidates.add(b);
+                    }
+                    if (ai.splitSourceDirs != null) for (String sp : ai.splitSourceDirs) {
+                        String b = top.niunaijun.blackbox.utils.AbiUtils.bestAbi(new java.io.File(sp));
+                        if (b != null && !candidates.contains(b)) candidates.add(b);
+                    }
+                } catch (Throwable ignored) {}
+                for (String supported : Build.SUPPORTED_ABIS) {
+                    if (candidates.contains(supported)) { guestAbi = supported; break; }
+                }
+                if (guestAbi == null && !candidates.isEmpty()) guestAbi = candidates.get(0);
+            }
+            String primary = guestAbi != null ? guestAbi : Build.CPU_ABI;
+            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(primary);
             try {
-                if (sourceDir != null) {
-                    guestAbi = top.niunaijun.blackbox.utils.AbiUtils.bestAbi(new java.io.File(sourceDir));
+                String secondary = BRApplicationInfoL.get(ai).secondaryCpuAbi();
+                boolean primary64 = "arm64-v8a".equals(primary) || "x86_64".equals(primary);
+                boolean secondary64 = "arm64-v8a".equals(secondary) || "x86_64".equals(secondary);
+                if (secondary == null || secondary.equals(primary) || secondary64 != primary64) {
+                    BRApplicationInfoL.get(ai)._set_secondaryCpuAbi(null);
                 }
             } catch (Throwable ignored) {}
-            BRApplicationInfoL.get(ai)._set_primaryCpuAbi(guestAbi != null ? guestAbi : Build.CPU_ABI);
-            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(BRApplicationInfoL.get(baseApplication).scanPublicSourceDir());
-            BRApplicationInfoL.get(ai)._set_scanSourceDir(BRApplicationInfoL.get(baseApplication).scanSourceDir());
+            // v0.4.16 scan 目录用 guest sourceDir 父目录，不再抄容器宿主 App 的
+            String scanDir = sourceDir != null ? new java.io.File(sourceDir).getParent() : null;
+            BRApplicationInfoL.get(ai)._set_scanPublicSourceDir(scanDir);
+            BRApplicationInfoL.get(ai)._set_scanSourceDir(scanDir);
         }
         if (BuildCompat.isN()) {
             ai.deviceProtectedDataDir = BEnvironment.getDeDataDir(p.packageName, userId).getAbsolutePath();
@@ -355,15 +435,20 @@ public class PackageManagerCompat {
     private static void fixJar(ApplicationInfo info) {
         String APACHE_LEGACY_JAR = "/system/framework/org.apache.http.legacy.boot.jar";
         String APACHE_LEGACY_JAR_Q = "/system/framework/org.apache.http.legacy.jar";
-        Set<String> sharedLibraryFileList = new HashSet<>();
-        if (BuildCompat.isQ()) {
-            if (!FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
-                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
-            } else {
+        // v0.4.16：保留宿主共享库只补 apache。旧版整体替换抹掉
+        // trichrome 等共享库，guest 资源/assets 缺 icudtl.dat，
+        // Chrome native 初始化 ICU fd 无效 SIGTRAP（物理机实锤）。
+        Set<String> sharedLibraryFileList = new java.util.LinkedHashSet<>();
+        if (info.sharedLibraryFiles != null) {
+            for (String s : info.sharedLibraryFiles) if (s != null) sharedLibraryFileList.add(s);
+        }
+        if (!sharedLibraryFileList.contains(APACHE_LEGACY_JAR)
+                && !sharedLibraryFileList.contains(APACHE_LEGACY_JAR_Q)) {
+            if (BuildCompat.isQ() && FileUtils.isExist(APACHE_LEGACY_JAR_Q)) {
                 sharedLibraryFileList.add(APACHE_LEGACY_JAR_Q);
+            } else {
+                sharedLibraryFileList.add(APACHE_LEGACY_JAR);
             }
-        } else {
-            sharedLibraryFileList.add(APACHE_LEGACY_JAR);
         }
 
 
@@ -378,6 +463,22 @@ public class PackageManagerCompat {
         if (ps != null) {
             AssetManager assets = BRAssetManager.get()._new();
             BRAssetManager.get(assets).addAssetPath(ps.pkg.baseCodePath);
+            // v0.4.16：split 与共享库（如 trichrome 的 icudtl.dat）
+            // 一并加入 asset 路径，否则 guest assets 缺失。
+            try {
+                if (appInfo.splitSourceDirs != null) {
+                    for (String sp : appInfo.splitSourceDirs) {
+                        BRAssetManager.get(assets).addAssetPath(sp);
+                    }
+                }
+                if (appInfo.sharedLibraryFiles != null) {
+                    for (String s : appInfo.sharedLibraryFiles) {
+                        if (s != null && s.endsWith(".apk")) {
+                            BRAssetManager.get(assets).addAssetPath(s);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
             Resources hostRes = context.getResources();
             return new Resources(assets, hostRes.getDisplayMetrics(), hostRes.getConfiguration());
         }

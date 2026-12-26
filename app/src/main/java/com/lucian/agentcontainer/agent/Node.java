@@ -20,11 +20,12 @@ public final class Node {
     public boolean checked;
     public boolean visible = true;
     public int[] bounds = new int[4]; // left,top,right,bottom（屏幕坐标）
-    public String note = "";          // 如 webview/fluttersurface 不透明标注、web 文本
+    public String note = "";
+    public int window = 0; // v0.4.17 G4：所属窗口序号（0=主 Activity，>0 Dialog/Popup）          // 如 webview/fluttersurface 不透明标注、web 文本
     public final List<Node> children = new ArrayList<>();
 
     public boolean interesting() {
-        return visible && (clickable || editable || scrollable || !text.isEmpty() || !desc.isEmpty() || !id.isEmpty());
+        return visible && (clickable || editable || scrollable || !text.isEmpty() || !desc.isEmpty()); // v0.4.17 id 单独不算有信息量
     }
 
     /** 给模型看的压缩文本：只保留有信息量的节点，一行一个，带 index 供 click/input 引用。 */
@@ -65,17 +66,21 @@ public final class Node {
 
     public Node findByText(String t) {
         if (t == null || t.isEmpty()) return null;
-        if (t.equals(text) || t.equals(desc)) return this;
+        // v0.4.17 G10：只命中可见控件（隐藏「同意」不得被 click text 命中）
+        if (visible && (t.equals(text) || t.equals(desc))) return this;
         for (Node c : children) { Node r = c.findByText(t); if (r != null) return r; }
-        for (Node c : children) {
-            if ((c.text != null && c.text.contains(t)) || (c.desc != null && c.desc.contains(t))) return c;
-        }
+        return findContains(t);
+    }
+    private Node findContains(String t) {
+        if (visible && ((text != null && text.contains(t)) || (desc != null && desc.contains(t))))
+            return this;
+        for (Node c : children) { Node r = c.findContains(t); if (r != null) return r; }
         return null;
     }
 
     public Node findById(String idName) {
         if (idName == null || idName.isEmpty()) return null;
-        if (idName.equals(id)) return this;
+        if (visible && idName.equals(id)) return this;
         for (Node c : children) { Node r = c.findById(idName); if (r != null) return r; }
         return null;
     }
@@ -123,6 +128,7 @@ public final class Node {
         for (int v : bounds) b.add(v);
         m.put("bounds", b);
         if (!note.isEmpty()) m.put("note", note);
+        if (window != 0) m.put("window", window);
         List<Object> kids = new ArrayList<>();
         for (Node c : children) kids.add(c.toJson());
         m.put("children", kids);
@@ -144,6 +150,7 @@ public final class Node {
         n.checked = Json.bool(m, "checked", false);
         n.visible = Json.bool(m, "visible", true);
         n.note = Json.str(m, "note", "");
+        n.window = Json.integer(m, "window", 0);
         Object b = m.get("bounds");
         if (b instanceof List) {
             List<?> bl = (List<?>) b;

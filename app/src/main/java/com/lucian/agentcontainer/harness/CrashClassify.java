@@ -63,6 +63,15 @@ public final class CrashClassify {
                     "ARM native 库经模拟器转译层执行时崩溃，非容器引擎问题；"
                             + "换真机或该 App 的 x86_64 版本可绕开，逐 App 记录不要误报引擎坏。");
         }
+        // v0.4.17 G8：native 加载特征前置于引擎泛词（blackbox+error 不得盖过
+        // UnsatisfiedLinkError）；SIGTRAP(signal 5) 为 Chromium CHECK 崩形态
+        ev = firstHit(t, "unsatisfiedlinkerror", "elfclass", "wrong elf class",
+                "couldn't find", "dlopen failed", "not 32-bit", "not 64-bit");
+        if (ev != null) {
+            return new Result(Kind.APP_NATIVE_LOAD, ev,
+                    "guest native 库加载失败：多为只有 armeabi-v7a 库而宿主进程 64 位，"
+                            + "或库未解压；看装入时 ABI 判定，真机/同位宽环境可解。");
+        }
         // ②引擎：libblackbox / 虚拟化类出现在崩溃栈
         ev = firstHit(t, "libblackbox", "top.niunaijun.blackbox", "bactivitythread",
                 "virtualspoof", "iocore", "blackboxcore");
@@ -80,7 +89,8 @@ public final class CrashClassify {
                             + "或库未解压；看装入时 ABI 判定，真机/同位宽环境可解。");
         }
         // ④App 自身 Java 崩溃
-        ev = firstHit(t, "fatal exception", "androidruntime", "sigsegv", "signal 11", "signal 6");
+        ev = firstHit(t, "fatal exception", "androidruntime", "sigsegv", "signal 11", "signal 6",
+                "sigtrap", "signal 5");
         if (ev != null) {
             return new Result(Kind.APP, ev,
                     "崩溃栈未见转译层与引擎，倾向 App 自身在虚拟环境/模拟器下崩溃；"

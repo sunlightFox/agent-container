@@ -68,6 +68,18 @@ public final class RemoteServer {
     private Thread acceptThread;
     private volatile boolean running;
     private volatile String bindIp = "";
+    // v0.4.16 命令串行化：/command 与 /guest 共用 GuestBridge 可变
+    // 状态，并发会串扰且嵌套轮询占满线程致 health 超时。命令改单
+    // 线程队列（深度上限 4，满回 429），health 不入队独立快速返回。
+    private final java.util.concurrent.ThreadPoolExecutor commandExecutor =
+            new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(4),
+                    r -> {
+                        Thread t = new Thread(r, "remote-command");
+                        t.setDaemon(true);
+                        return t;
+                    });
 
     private RemoteServer(Context ctx) { this.ctx = ctx; }
 
@@ -263,8 +275,26 @@ public final class RemoteServer {
                     logRemote(src, "GET /health", "ok");
                     return new Response(200, true, info);
                 }
-                case "POST /command": return handleCommand(src, req);
-                case "POST /guest": return handleGuest(src, req);
+                case "POST /command":
+                case "POST /guest": {
+                    try {
+                        java.util.concurrent.Future<Response> fut = commandExecutor.submit(() ->
+                                "/command".equals(req.path)
+                                        ? handleCommand(src, req) : handleGuest(src, req));
+                        // /装入 官方下载可能数百 MB：长命令放宽到 900s，其余 170s
+                        long timeoutSec = (req.body != null
+                                && (req.body.contains("/装入") || req.body.contains("install_official")))
+                                ? 900 : 170;
+                        return fut.get(timeoutSec, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (java.util.concurrent.RejectedExecutionException e) {
+                        logRemote(src, req.method + " " + req.path, "429 命令队列满");
+                        return new Response(429, false,
+                                "远程命令队列满（串行执行中），稍后重试；GET /health 不受影响");
+                    } catch (java.util.concurrent.TimeoutException e) {
+                        logRemote(src, req.method + " " + req.path, "504 命令执行超时");
+                        return new Response(504, false, "远程命令执行超时，命令可能仍在后台执行");
+                    }
+                }
                 default:
                     if ("/health".equals(req.path) || "/command".equals(req.path) || "/guest".equals(req.path)) {
                         logRemote(src, req.method + " " + req.path, "405 方法不允许");
@@ -382,13 +412,15 @@ public final class RemoteServer {
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
             case 408: return "Request Timeout";
+            case 429: return "Too Many Requests";
             case 503: return "Service Unavailable";
+            case 504: return "Gateway Timeout";
             default: return "Internal Server Error";
         }
     }
 
     /** 操作日志：AppLog（内存环+container.log，日志页可见）+ filesDir/remote.log。令牌永不入日志。 */
-    private void logRemote(String src, String what, String resultSummary) {
+    private synchronized void logRemote(String src, String what, String resultSummary) {
         String line = "[Remote] " + src + " " + what + " -> " + resultSummary;
         AppLog.log(line);
         try (FileWriter w = new FileWriter(new File(ctx.getFilesDir(), "remote.log"), true)) {

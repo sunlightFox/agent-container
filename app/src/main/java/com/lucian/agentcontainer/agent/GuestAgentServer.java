@@ -94,6 +94,10 @@ public final class GuestAgentServer {
     private static synchronized void ensurePkgSocket() {
         String guest = guestPackage();
         if (guest == null || guest.isEmpty()) return;
+        // v0.4.17：仅主进程绑包名 socket，子进程（如美团 :PinProcess）
+        // 只走 pid socket+注册表，避免子进程先绑抢答无 Activity
+        String proc = processName();
+        if (!proc.isEmpty() && !proc.equals(guest)) return;
         String name = GuestHeal.pkgSocketName(guest);
         if (name.equals(boundPkgSocket)) return;
         boundPkgSocket = name;
@@ -390,8 +394,9 @@ public final class GuestAgentServer {
         long startMs = System.currentTimeMillis();
         treeDeadlineMs = startMs + com.lucian.agentcontainer.harness.AnrLogic.TREE_BUDGET_MS;
         treeTruncated = false;
-        Node root = toNode(decor, "0", counter, act);
+        Node root = combinedTree(act, counter);
         m.put("tree", root.toJson());
+        m.put("windowCount", windowRoots(act).size());
         m.put("nodeCount", counter[0]);
         // v0.4.8 UI 归因诊断：宿主 UiDiag 据此判首帧/隐私弹窗/自绘/ANR
         m.put("interestingCount", root.countInteresting());
@@ -405,6 +410,60 @@ public final class GuestAgentServer {
 
     private static volatile long treeDeadlineMs;
     private static volatile boolean treeTruncated;
+
+    /** v0.4.17 G4：全部窗口根（主 decor 在前，Dialog/PopupWindow 在后）。
+     *  隐私/登录弹窗、Chrome 菜单/权限/下载提示多为独立 Window，
+     *  只读 decorView 永远读不到弹窗文字、点不到同意/跳过。 */
+    private static java.util.List<View> windowRoots(Activity act) {
+        java.util.List<View> roots = new ArrayList<>();
+        View decor = act.getWindow() == null ? null : act.getWindow().getDecorView();
+        if (decor != null) roots.add(decor);
+        try {
+            Class<?> wmg = Class.forName("android.view.WindowManagerGlobal");
+            Object inst = wmg.getMethod("getInstance").invoke(null);
+            Field f = wmg.getDeclaredField("mViews");
+            f.setAccessible(true);
+            Object views = f.get(inst);
+            if (views instanceof java.util.List) {
+                for (Object o : (java.util.List<?>) views) {
+                    if (o instanceof View && o != decor
+                            && ((View) o).getVisibility() == View.VISIBLE
+                            && !roots.contains(o)) roots.add((View) o);
+                }
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "枚举窗口失败（只读 decorView）", e);
+        }
+        return roots;
+    }
+
+    /** 合并树：decor 为根，其余窗口根作子节点追加（index 与 findViewCombined 同序）。 */
+    private static Node combinedTree(Activity act, int[] counter) {
+        java.util.List<View> roots = windowRoots(act);
+        Node root = toNode(roots.get(0), "0", counter, act);
+        root.window = 0;
+        for (int i = 1; i < roots.size(); i++) {
+            Node extra = toNode(roots.get(i), "w" + i, counter, act);
+            markWindow(extra, i);
+            if (extra.note.isEmpty()) extra.note = "window-" + i + "（Dialog/Popup 独立窗口）";
+            root.children.add(extra);
+        }
+        return root;
+    }
+
+    private static void markWindow(Node n, int w) {
+        n.window = w;
+        for (Node c : n.children) markWindow(c, w);
+    }
+
+    private static View findViewCombined(Activity act, int targetIndex) {
+        int[] counter = {0};
+        for (View root : windowRoots(act)) {
+            View r = findView(root, targetIndex, counter);
+            if (r != null) return r;
+        }
+        return null;
+    }
 
     private static Node toNode(View v, String path, int[] counter, Activity act) {
         Node n = new Node();
@@ -503,18 +562,29 @@ public final class GuestAgentServer {
 
     private static View resolveTarget(Map<String, Object> req, Activity act) {
         View decor = act.getWindow().getDecorView();
-        int index = Json.integer(req, "index", -1);
-        if (index >= 0) return findView(decor, index, new int[]{0});
         String text = Json.str(req, "text", "");
         String id = Json.str(req, "id", "");
+        // v0.4.16 index 身份复核：带 id 时优先按 id 回查（树变化
+        // index 漂移不点错）；id 查不到再退 index。
+        if (!id.isEmpty()) {
+            int[] counter0 = {0};
+            treeDeadlineMs = System.currentTimeMillis()
+                    + com.lucian.agentcontainer.harness.AnrLogic.TREE_BUDGET_MS;
+            treeTruncated = false;
+            Node root0 = combinedTree(act, counter0);
+            Node hit0 = root0.findById(id);
+            if (hit0 != null) return findViewCombined(act, hit0.index);
+        }
+        int index = Json.integer(req, "index", -1);
+        if (index >= 0) return findViewCombined(act, index);
         int[] counter = {0};
         treeDeadlineMs = System.currentTimeMillis()
                 + com.lucian.agentcontainer.harness.AnrLogic.TREE_BUDGET_MS;
         treeTruncated = false;
-        Node root = toNode(decor, "0", counter, act);
+        Node root = combinedTree(act, counter);
         Node hit = !id.isEmpty() ? root.findById(id) : root.findByText(text);
         if (hit == null) return null;
-        return findView(decor, hit.index, new int[]{0});
+        return findViewCombined(act, hit.index);
     }
 
     private static String click(Map<String, Object> req) {
@@ -526,12 +596,21 @@ public final class GuestAgentServer {
         // （淘宝搜索占位 performClick 祖先不跳转时，真实触摸才触发入口逻辑）
         if ("touch".equals(Json.str(req, "mode", ""))) {
             View decor0 = act.getWindow().getDecorView();
-            int[] loc0 = new int[2]; v.getLocationOnScreen(loc0);
+            // v0.4.16 bounds 未布局（宽/高为 0）时中心会落到 (0,y)
+            // 误触返回区：沿父链找第一个有尺寸的祖先用其中心。
+            View tv = v;
+            for (int depth = 0; depth < 6 && (tv.getWidth() <= 0 || tv.getHeight() <= 0); depth++) {
+                android.view.ViewParent p = tv.getParent();
+                if (!(p instanceof View)) break;
+                tv = (View) p;
+            }
+            int[] loc0 = new int[2]; tv.getLocationOnScreen(loc0);
             int[] dloc0 = new int[2]; decor0.getLocationOnScreen(dloc0);
-            float tx = loc0[0] - dloc0[0] + v.getWidth() / 2f;
-            float ty = loc0[1] - dloc0[1] + v.getHeight() / 2f;
+            float tx = Math.max(1, loc0[0] - dloc0[0] + tv.getWidth() / 2f);
+            float ty = Math.max(1, loc0[1] - dloc0[1] + tv.getHeight() / 2f);
             dispatchTap(decor0, tx, ty);
-            return "已真点（触摸分发） " + describeView(v) + " @(" + (int) tx + "," + (int) ty + ")";
+            return "已真点（触摸分发） " + describeView(v) + " @(" + (int) tx + "," + (int) ty + ")"
+                    + (tv == v ? "" : "（目标 bounds 未布局，用祖先 " + describeView(tv) + " 中心）");
         }
         // v0.4.9 占位 TextView：本身不可点、可点父容器才跳转（淘宝搜索入口）。
         // 先沿父链找可点祖先 performClick，再退到触摸分发。
@@ -552,7 +631,7 @@ public final class GuestAgentServer {
         // v0.4.9 坐标修：getLocationOnScreen 含状态栏偏移，dispatchTouchEvent
         // 用 decorView 本地坐标，旧版直接用屏幕坐标会偏一个状态栏高度、
         // 点偏搜索栏这类小控件。换算到 decor 本地坐标再分发。
-        View decor = act.getWindow().getDecorView();
+        View decor = v.getRootView();
         int[] loc = new int[2];
         v.getLocationOnScreen(loc);
         int[] decorLoc = new int[2];
@@ -579,7 +658,26 @@ public final class GuestAgentServer {
             et.setSelection(et.getText().length());
             return "已输入到 " + describeView(v) + "：" + Node.clip(text, 60);
         }
-        if (v instanceof TextView) return "失败：目标控件不是可输入框（" + describeView(v) + "）";
+        if (v instanceof TextView) {
+            // v0.4.13 伪输入框（淘宝 searchEdit 等 id 含 edit/search 的
+            // TextView）：聚焦 + setText + ACTION_MULTIPLE 按键事件，
+            // 让 App 的 TextWatcher/按键处理收到输入。
+            String entry = "";
+            try { entry = v.getResources().getResourceEntryName(v.getId()); }
+            catch (Throwable ignored) {}
+            String low = entry.toLowerCase();
+            if (low.contains("edit") || low.contains("search")) {
+                TextView tv = (TextView) v;
+                tv.requestFocus();
+                tv.setText(text);
+                try {
+                    tv.dispatchKeyEvent(new android.view.KeyEvent(
+                            android.os.SystemClock.uptimeMillis(), text, 0, 0));
+                } catch (Throwable ignored) {}
+                return "已输入到伪输入框 " + describeView(v) + "：" + Node.clip(text, 60);
+            }
+            return "失败：目标控件不是可输入框（" + describeView(v) + "）";
+        }
         return "失败：找不到可输入控件";
     }
 

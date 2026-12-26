@@ -48,6 +48,15 @@ public final class SnapshotDiag {
                             + "降级等几秒只重试一次；持续超时返回/重拉该 App 并记录停滞时长，"
                             + "区分 App 自身卡死与 ARM 库转译慢（真机同 App 是否卡可证伪）。");
         }
+        // v0.4.17 G2：注册超时=进程没起来/没注册，与 socket 超时处置不同，
+        // 必须前置于含「超时」的 socket 分支（旧版 CONNECT 分支不可达）
+        if (t.contains("注册超时") || t.contains("未注册") || t.contains("connection refused")
+                || t.contains("no such file")) {
+            return new NoReturn(NoReturnKind.CONNECT_FAIL,
+                    "客人进程未运行或 Agent 服务未注册（非 freezer/socket 超时）："
+                            + "看注册三通道诊断与启动日志（转译冷启动慢/native 加载/引擎），"
+                            + "拉前台重拉后等注册再 snapshot，不要按冻结处置。");
+        }
         if (t.contains("sockettimeout") || t.contains("timed out") || t.contains("timeout")
                 || t.contains("超时")) {
             if (frozenHint) {
@@ -67,8 +76,7 @@ public final class SnapshotDiag {
                             + "native 加载失败或被系统杀）。/打开 重拉后看注册诊断与崩溃归因，"
                             + "逐 App 记录是转译层还是 App 自身，不要笼统报 UI 不出。");
         }
-        if (t.contains("connection refused") || t.contains("no such file")
-                || t.contains("connect") || t.contains("未注册") || t.contains("注册超时")) {
+        if (t.contains("connect")) {
             return new NoReturn(NoReturnKind.CONNECT_FAIL,
                     "连不上客人进程 Agent 服务：进程未运行、未注册或 socket 已失效。"
                             + "自愈启动应已重拉；仍失败看注册三通道诊断"
@@ -131,6 +139,33 @@ public final class SnapshotDiag {
             return new UiBlock(UiBlockKind.OPAQUE,
                     "控件树只到自绘容器层：靠叠加层控件 + swipe/back 操作，画面文字不编造；"
                             + "等叠加层出现后重读。", "已证实");
+        }
+        if ("FROZEN".equals(crash) || "SOCKET_TIMEOUT".equals(ui)) {
+            return new UiBlock(UiBlockKind.APP,
+                    "进程疑似被 freezer 冻结或 socket 超时无返回：/打开 拉前台唤醒后重试，"
+                            + "确认 daemon 保活与电池白名单（/保活）；唤醒后仍超时再按转译慢攻坚。",
+                    "嫌疑，未证实");
+        }
+        if ("APP".equals(crash) || "PROCESS_DIED".equals(ui)) {
+            return new UiBlock(UiBlockKind.APP,
+                    "客人进程已死/App 自身崩溃嫌疑：保留 logcat FATAL/SIGSEGV/SIGTRAP 栈顶行，"
+                            + "区分 App 自身与转译/native 加载，不要笼统报 UI 不出。",
+                    "嫌疑，未证实");
+        }
+        if ("CONNECT_FAIL".equals(ui)) {
+            return new UiBlock(UiBlockKind.UNKNOWN,
+                    "进程未注册/连接失败：先看注册诊断与启动日志，进程起来前 UI 归因无意义。");
+        }
+        if ("ARCH_ERROR".equals(ui)) {
+            return new UiBlock(UiBlockKind.TRANSLATION,
+                    "App 自身架构校验终局页（CpuArchError 类）：guest ABI/native 形态与 App 预期不符，"
+                            + "等首帧无意义；真机或同 ABI 包可绕开，记录装入 ABI 判定原文。",
+                    "已证实");
+        }
+        if ("PRIVACY_PAGE".equals(ui)) {
+            return new UiBlock(UiBlockKind.PRIVACY,
+                    "隐私页 Activity 挡住（非弹窗）：是否同意由用户决定，Agent 不自动同意；"
+                            + "用户确认后点同意再 snapshot。", "已证实");
         }
         if ("TRANSLATION".equals(crash) || "APP_NATIVE_LOAD".equals(crash)) {
             return new UiBlock(UiBlockKind.TRANSLATION,

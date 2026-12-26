@@ -32,7 +32,9 @@ public final class LocalCommands {
                 + "/搜索 <关键词> 搜索闭环：点入口→输入→提交→验证结果页\n"
                 + "/浏览器 <网址或搜索词> Chrome 打开并判定（欢迎页不登录跳过）\n"
                 + "/提取 [网址] Chrome 当前页标题/链接/正文结构化提取\n"
-                + "/前进 /刷新 浏览器前进/刷新\n"
+                + "/前进 /刷新 浏览器前进/刷新\n/标签 [新标签] Chrome 标签切换/新开标签\n"
+                + "/下载 Chrome 下载提示确认（需用户确认）\n"
+                + "/装入 <App名> 经 Chrome 搜官方 APK 下载装入容器（如 /装入 微信；无 Chrome 先告知再自动装）\n"
                 + "/文件 [目录] 列工作区\n/读 <路径> 读文件\n/记忆 列跨会话记忆\n/清单 列任务清单\n"
                 + "/脚本 <表达式> 受限脚本计算\n/定时 列定时任务\n"
                 + "配好模型（菜单→模型设置）后可直接用自然语言让我操作 App 与做任务。";
@@ -86,21 +88,44 @@ public final class LocalCommands {
                 case "/浏览器": return browser(env, arg);
                 case "/提取": {
                     String pkg = ensureBrowserTarget(env);
-                    if (pkg == null) return "容器内未装 Chrome，先装入 Chrome 再 /提取";
+                    if (pkg == null) return env.provisionNotice;
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("action", "extract");
                     if (!arg.isEmpty()) m.put("uri", arg);
-                    return HarnessTools.executeGuestAction(env, pkg, Json.write(m));
+                    return env.provisionNotice
+                            + HarnessTools.executeGuestAction(env, pkg, Json.write(m));
                 }
                 case "/前进": {
                     String pkg = ensureBrowserTarget(env);
-                    if (pkg == null) return "容器内未装 Chrome";
-                    return HarnessTools.executeGuestAction(env, pkg, "{\"action\":\"forward\"}");
+                    if (pkg == null) return env.provisionNotice;
+                    return env.provisionNotice + HarnessTools.executeGuestAction(
+                            env, pkg, "{\"action\":\"forward\"}");
                 }
                 case "/刷新": {
                     String pkg = ensureBrowserTarget(env);
-                    if (pkg == null) return "容器内未装 Chrome";
-                    return HarnessTools.executeGuestAction(env, pkg, "{\"action\":\"reload\"}");
+                    if (pkg == null) return env.provisionNotice;
+                    return env.provisionNotice + HarnessTools.executeGuestAction(
+                            env, pkg, "{\"action\":\"reload\"}");
+                }
+                case "/标签": {
+                    String pkg = ensureBrowserTarget(env);
+                    if (pkg == null) return env.provisionNotice;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("action", "tabs");
+                    if (!arg.isEmpty()) m.put("text", arg);
+                    return env.provisionNotice + HarnessTools.executeGuestAction(
+                            env, pkg, Json.write(m));
+                }
+                case "/下载": {
+                    String pkg = ensureBrowserTarget(env);
+                    if (pkg == null) return env.provisionNotice;
+                    return env.provisionNotice + HarnessTools.executeGuestAction(
+                            env, pkg, "{\"action\":\"download\"}");
+                }
+                case "/装入": {
+                    if (arg.isEmpty()) return "用法：/装入 <App名>（如 /装入 微信）";
+                    return com.lucian.agentcontainer.OfficialInstall
+                            .installKnownApp(env, arg, false);
                 }
                 case "/文件": return env.workspace.list(arg);
                 case "/读": return env.workspace.read(arg);
@@ -230,18 +255,39 @@ public final class LocalCommands {
      * 淘宝首页搜索框多为入口（热词文字）不是输入框：有适配入口时优先点入口，
      * 避免在入口上 input 无跳转（v0.4.6 复测「搜索栏点击不跳转」同类问题）。
      */
+    /** v0.4.16 index 身份复核：点击/输入请求同时带 id（有则带），
+     * guest 侧优先按 id 回查，树变化 index 漂移时不点错控件。 */
+    private static Map<String, Object> nodeRef(String action, Node n) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("action", action); m.put("index", n.index);
+        if (n.id != null && !n.id.isEmpty()) m.put("id", n.id);
+        return m;
+    }
+
     private static String search(HarnessTools.Env env, String keyword) throws Exception {
         if (keyword.isEmpty()) return "用法：/搜索 <关键词>";
         String err = requireTarget(env);
         if (err != null) return err;
         GuestBridge bridge = env.bridge();
+        long searchStartMs = System.currentTimeMillis();
         String snap = bridge.snapshot();
         Node tree = bridge.lastTree();
         if (tree == null) return "失败：读不到当前控件树（页面：" + bridge.lastActivity()
                 + "），无法找搜索框。snapshot 结果：" + snap;
         StringBuilder log = new StringBuilder();
+        String homeActivity0 = bridge.lastActivity();
         Node editable = AppAdapters.findEditable(tree);
         Node entry = AppAdapters.findSearchEntry(tree, env.targetPkg);
+        // v0.4.15 首帧/多进程选错时首个 snapshot 可能稀疏无入口：
+        // 入口与输入框都找不到时轮询重读约 6s 再判定，不一次失败。
+        for (int i = 0; i < SearchPrep.STAGE_MAX_SNAPSHOTS && entry == null && editable == null; i++) {
+            Thread.sleep(700);
+            bridge.snapshot();
+            tree = bridge.lastTree();
+            if (tree == null) continue;
+            editable = AppAdapters.findEditable(tree);
+            entry = AppAdapters.findSearchEntry(tree, env.targetPkg);
+        }
         // 入口与输入框是同一节点且文字是搜索提示时，它多半是入口，先点它进搜索页
         boolean entryIsEditable = entry != null && editable != null && entry.index == editable.index;
         boolean preferEntry = entry != null && (editable == null || entryIsEditable
@@ -263,8 +309,7 @@ public final class LocalCommands {
                     editable = AppAdapters.findEditable(tree);
                     break;
                 }
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("action", "click"); m.put("index", target.index);
+                Map<String, Object> m = nodeRef("click", target);
                 if (attempt >= 2) m.put("mode", "touch");
                 String how = attempt == 1 ? "点击搜索入口" : "真点搜索占位/入口";
                 log.append(how).append(" #").append(target.index);
@@ -297,9 +342,42 @@ public final class LocalCommands {
             return "失败：当前页面找不到搜索入口与可输入框（已按适配候选与通用「搜索」/id 含 search 查找），"
                     + "先 /guest snapshot 看当前页，或 /点 进含搜索的 tab 后再 /搜索";
         }
+        // v0.4.14 伪输入框（淘宝 searchEdit TextView）：直接 setText
+        // 回显会被标签容器覆盖、提交回首页。先真点进入编辑态，等真
+        // EditText 出现后在其上输入；不出现才对伪输入框输入。
+        if (!editable.editable) {
+            // v0.4.16：先 performClick 伪框（带 id 身份），无真框再真点
+            // 触摸；每段后轮询真 EditText（findEditable v2 真框恒优先，
+            // 修 v0.4.15 伪框评分反转选不回真框）。bounds 未布局时
+            // guest 触摸坐标兜底父容器中心，不再点到 (0,y)。
+            for (int attempt = 1; attempt <= 2 && !editable.editable; attempt++) {
+                Map<String, Object> cm = nodeRef("click", editable);
+                if (attempt == 2) cm.put("mode", "touch");
+                String cr = guestAction(env, Json.write(cm));
+                log.append(attempt == 1 ? "点击伪输入框进编辑态：" : "真点伪输入框进编辑态：")
+                        .append(cr).append("；");
+                for (int i = 0; i < SearchPrep.STAGE_MAX_SNAPSHOTS; i++) {
+                    Thread.sleep(500);
+                    bridge.snapshot();
+                    tree = bridge.lastTree();
+                    Node real = tree == null ? null : AppAdapters.findEditable(tree);
+                    if (real != null && real.editable) {
+                        editable = real;
+                        log.append("编辑态 EditText #").append(real.index)
+                                .append(real.id.isEmpty() ? "" : " id=" + real.id).append("；");
+                        break;
+                    }
+                    if (real != null) editable = real;
+                }
+            }
+            if (!editable.editable) {
+                log.append("未出现真 EditText，对伪输入框 ")
+                        .append(editable.id.isEmpty() ? "#" + editable.index : "id=" + editable.id)
+                        .append(" 直接输入；");
+            }
+        }
         // 输入（关键词含危险词时经 executeGuestAction 手机端确认）
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("action", "input"); m.put("index", editable.index); m.put("text", keyword);
+        Map<String, Object> m = nodeRef("input", editable); m.put("text", keyword);
         String r = guestAction(env, Json.write(m));
         if (r.startsWith("失败") || r.startsWith("用户拒绝")) return log + r;
         log.append(r).append("；");
@@ -311,12 +389,10 @@ public final class LocalCommands {
             // v0.4.10：回显未验证时真点输入框聚焦后重输一次
             Node again = AppAdapters.findEditable(tree);
             if (again != null) {
-                Map<String, Object> cm = new LinkedHashMap<>();
-                cm.put("action", "click"); cm.put("index", again.index); cm.put("mode", "touch");
+                Map<String, Object> cm = nodeRef("click", again); cm.put("mode", "touch");
                 guestAction(env, Json.write(cm));
                 Thread.sleep(400);
-                Map<String, Object> im = new LinkedHashMap<>();
-                im.put("action", "input"); im.put("index", again.index); im.put("text", keyword);
+                Map<String, Object> im = nodeRef("input", again); im.put("text", keyword);
                 guestAction(env, Json.write(im));
                 bridge.snapshot();
                 tree = bridge.lastTree();
@@ -328,8 +404,7 @@ public final class LocalCommands {
         // 提交：优先「搜索」按钮，无按钮走回车键
         Node submit = tree == null ? null : AppAdapters.findSubmitButton(tree);
         if (submit != null) {
-            Map<String, Object> sm = new LinkedHashMap<>();
-            sm.put("action", "click"); sm.put("index", submit.index);
+            Map<String, Object> sm = nodeRef("click", submit);
             String sr = guestAction(env, Json.write(sm));
             if (sr.startsWith("失败") || sr.startsWith("用户拒绝")) return log + "提交失败：" + sr;
             log.append("已点击搜索提交 #").append(submit.index).append("；");
@@ -338,18 +413,28 @@ public final class LocalCommands {
             if (kr.startsWith("失败") || kr.startsWith("用户拒绝")) return log + "回车提交失败：" + kr;
             log.append("无搜索按钮，已回车提交；");
         }
-        // 等结果页并验证闭环（轮询约 4.2s）
-        AppAdapters.SearchVerify verify = null;
-        for (int i = 0; i < 9; i++) {
+        // 等结果页并验证闭环：verifyV2 带 Activity 迁移判定
+        // （回首页/仍在搜索页/环境拦截四分），全局截止 150s 防远程
+        // 线程被嵌套轮询占满。起始页本身是搜索页时不把同 Activity
+        // 误判回首页（淘宝结果页与搜索页同为 SearchActivity）。
+        String homeForVerify = homeActivity0 != null
+                && !homeActivity0.toLowerCase().contains("search") ? homeActivity0 : "";
+        SearchPrep.Verify verify = null;
+        for (int i = 0; i < 24; i++) {
+            if (System.currentTimeMillis() - searchStartMs >= SearchPrep.SEARCH_DEADLINE_MS) {
+                log.append("搜索全局截止 150s 已到，停止轮询；");
+                break;
+            }
             Thread.sleep(700);
             bridge.snapshot();
             tree = bridge.lastTree();
             if (tree == null) continue;
-            verify = AppAdapters.verifySearchResults(tree, keyword);
-            if (verify.ok) break;
+            verify = SearchPrep.verifyV2(tree, keyword, homeForVerify, bridge.lastActivity());
+            if (verify.ok()) break;
         }
-        if (verify != null && verify.ok) {
-            return log + (verify.envBlocked ? "搜索闭环（环境拦截标注）：" : "搜索闭环已验证：")
+        if (verify != null && verify.ok()) {
+            return log + (verify.kind == SearchPrep.VerifyKind.ENV_BLOCKED
+                    ? "搜索闭环（环境拦截标注）：" : "搜索闭环已验证：")
                     + verify.evidence
                     + "。当前页：" + bridge.lastActivity() + "，/guest snapshot 看结果控件。";
         }
@@ -362,21 +447,25 @@ public final class LocalCommands {
     private static String browser(HarnessTools.Env env, String arg) throws Exception {
         if (arg.isEmpty()) return "用法：/浏览器 <网址或搜索词>（如 /浏览器 example.com 或 /浏览器 天气）";
         String pkg = ensureBrowserTarget(env);
-        if (pkg == null) return "容器内未装 Chrome，先用菜单「装入应用」装入 Chrome（第 13 个目标）";
+        if (pkg == null) return env.provisionNotice;
         Map<String, Object> m = new LinkedHashMap<>();
         if (BrowserSkill.isUrlLike(arg)) { m.put("action", "open_url"); m.put("uri", arg); }
         else { m.put("action", "web_search"); m.put("text", arg); }
-        return HarnessTools.executeGuestAction(env, pkg, Json.write(m));
+        return env.provisionNotice + HarnessTools.executeGuestAction(env, pkg, Json.write(m));
     }
 
     private static String ensureBrowserTarget(HarnessTools.Env env) {
-        String pkg = BrowserSkill.pickBrowser(GuestApps.knownPackages(env.ctx));
-        if (pkg == null && BrowserSkill.isBrowser(env.targetPkg)) pkg = env.targetPkg;
-        if (pkg != null) {
-            env.targetPkg = pkg;
-            env.store.updateSession(env.sessionId, null, null, pkg, null);
+        env.provisionNotice = "";
+        com.lucian.agentcontainer.OfficialInstall.ChromeResult cr =
+                com.lucian.agentcontainer.OfficialInstall.ensureChrome(env);
+        if (cr.pkg == null) {
+            env.provisionNotice = cr.error;
+            return null;
         }
-        return pkg;
+        env.provisionNotice = cr.notice;
+        env.targetPkg = cr.pkg;
+        env.store.updateSession(env.sessionId, null, null, cr.pkg, null);
+        return cr.pkg;
     }
 
     private static String resolvePkg(HarnessTools.Env env, String arg) {

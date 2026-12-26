@@ -698,7 +698,8 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             }
             PackageParser.Package aPackage = parserApk(apkFile.getAbsolutePath());
             if (aPackage == null) {
-                return result.installError("parser apk error.");
+                return result.installError("解析 APK 失败（parser apk error）："
+                        + lastParserError);
             }
             result.packageName = aPackage.packageName;
 
@@ -712,7 +713,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
             int i = BPackageInstallerService.get().installPackageAsUser(bPackageSettings, userId);
             if (i < 0) {
-                return result.installError("install apk error.");
+                return result.installError("装入执行失败（install apk error，executor=" + i + "）");
             }
             synchronized (mPackages) {
                 bPackageSettings.setInstalled(true, userId);
@@ -724,23 +725,31 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
             onPackageInstalled(bPackageSettings.pkg.packageName, userId);
             return result;
         } catch (Throwable t) {
+            // v0.4.16 假成功清零：异常必须报装入失败，不再返回
+            // 默认 success=true 的 result 掩盖真实失败。
             t.printStackTrace();
+            return result.installError("装入异常：" + t.getClass().getSimpleName()
+                    + ": " + t.getMessage());
         } finally {
             if (apkFile != null && option.isFlag(InstallOption.FLAG_URI_FILE)) {
                 FileUtils.deleteDir(apkFile);
             }
             Slog.d(TAG, "install finish: " + (System.currentTimeMillis() - l) + "ms");
         }
-        return result;
     }
+
+    private volatile String lastParserError = "";
 
     private PackageParser.Package parserApk(String file) {
         try {
             PackageParser parser = PackageParserCompat.createParser(new File(file));
             PackageParser.Package aPackage = PackageParserCompat.parsePackage(parser, new File(file), 0);
             PackageParserCompat.collectCertificates(parser, aPackage, 0);
+            lastParserError = "";
             return aPackage;
         } catch (Throwable t) {
+            // v0.4.16 透传解析失败原因，不再整单吞异常
+            lastParserError = t.getClass().getSimpleName() + ": " + t.getMessage();
             t.printStackTrace();
         }
         return null;

@@ -15,8 +15,8 @@ android {
         minSdk 26
         // 引擎兼容建议：宿主 targetSdk 28
         targetSdk 28
-        versionCode 15
-        versionName '0.4.11'
+        versionCode 29
+        versionName '0.4.24'
         splits {
             abi {
                 enable true

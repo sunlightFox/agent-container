@@ -41,4 +41,13 @@ public class RestrictionsManagerStub extends BinderInvocationStub {
             return method.invoke(who, args);
         }
     }
+
+    @ProxyMethod("getApplicationRestrictionsForUser")
+    public static class GetApplicationRestrictionsForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            args[0] = BlackBoxCore.getHostPkg();
+            return method.invoke(who, args);
+        }
+    }
 }

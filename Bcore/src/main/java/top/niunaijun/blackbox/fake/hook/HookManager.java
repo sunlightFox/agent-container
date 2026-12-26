@@ -84,6 +84,7 @@ import top.niunaijun.blackbox.fake.service.IWifiScannerProxy;
 import top.niunaijun.blackbox.fake.service.IWindowManagerProxy;
 import top.niunaijun.blackbox.fake.service.context.ContentServiceStub;
 import top.niunaijun.blackbox.fake.service.context.RestrictionsManagerStub;
+import top.niunaijun.blackbox.fake.service.context.LocaleManagerStub;
 import top.niunaijun.blackbox.fake.service.libcore.OsStub;
 import top.niunaijun.blackbox.utils.Slog;
 import top.niunaijun.blackbox.utils.compat.BuildCompat;
@@ -120,6 +121,7 @@ public class HookManager {
             addInjector(new IWindowManagerProxy());
             addInjector(new IUserManagerProxy());
             addInjector(new RestrictionsManagerStub());
+            addInjector(new LocaleManagerStub());
             addInjector(new IMediaSessionManagerProxy());
             addInjector(new IAudioServiceProxy());
             addInjector(new ISensorPrivacyManagerProxy());

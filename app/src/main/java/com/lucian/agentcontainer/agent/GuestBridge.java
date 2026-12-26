@@ -190,7 +190,8 @@ public final class GuestBridge implements AgentLoop.Controller {
         return hit;
     }
 
-    /** 并行 ping 全部候选，首个接受返回；总预算 1.5s，超时未回的放弃本轮。 */
+    /** 并行 ping 全部候选，收集后按 GuestHeal.pingScore 选最高分
+     *  （v0.4.12：子进程抢答无 Activity 的根因修复）；总预算 1.5s。 */
     private String parallelPing(java.util.List<String[]> probes,
                                 java.util.Map<String, GuestHeal.Entry> bySock,
                                 StringBuilder diag) {
@@ -198,23 +199,37 @@ public final class GuestBridge implements AgentLoop.Controller {
                 java.util.concurrent.Executors.newFixedThreadPool(
                         Math.max(1, Math.min(6, probes.size())));
         try {
-            java.util.concurrent.ExecutorCompletionService<String> cs =
+            java.util.concurrent.ExecutorCompletionService<PingHit> cs =
                     new java.util.concurrent.ExecutorCompletionService<>(pool);
             for (String[] pr : probes) {
                 final String sock = pr[0], channel = pr[1];
                 cs.submit(() -> tryPing(sock, bySock.get(sock), diag, channel));
             }
+            PingHit best = null;
             long deadline = System.currentTimeMillis() + 1500;
             for (int i = 0; i < probes.size(); i++) {
                 long wait = deadline - System.currentTimeMillis();
                 if (wait <= 0) break;
-                java.util.concurrent.Future<String> f =
+                java.util.concurrent.Future<PingHit> f =
                         cs.poll(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (f == null) break;
                 try {
-                    String hit = f.get();
-                    if (hit != null) return hit;
+                    PingHit hit = f.get();
+                    if (hit != null && (best == null || hit.score > best.score)) best = hit;
                 } catch (Exception ignored) {}
+                // 已拿到满分（有 Activity 的主进程）不必等其余候选
+                if (best != null && best.score >= 150) break;
+            }
+            if (best != null) {
+                lastPingInfo = best.info;
+                lastMainBeatAgeMs = best.mainBeatAgeMs;
+                lastFreezerNote = best.freezerNote;
+                synchronized (diag) {
+                    diag.append("\n  [选进程] ").append(best.sock)
+                            .append(" score=").append(best.score)
+                            .append(" ").append(best.info);
+                }
+                return best.sock;
             }
             return null;
         } catch (InterruptedException e) {
@@ -225,13 +240,17 @@ public final class GuestBridge implements AgentLoop.Controller {
         }
     }
 
+    private static final class PingHit {
+        String sock; int score; String info; long mainBeatAgeMs = -1; String freezerNote = "";
+    }
+
     /** ping 一个 socket 并按证据判定接受/拒绝；接受返回 socket 名。 */
     /** ping 超时（v0.4.9）：旧版与动作共用 15s，冻结/死进程的 socket
      *  connect 成功但永不回，逐个候选等满 15s 把注册拖到 31-107s。
      *  ping 只探活，1.2s 不回即判不通换下一通道。 */
     static final int PING_TIMEOUT_MS = 800;
 
-    private String tryPing(String sock, GuestHeal.Entry entry, StringBuilder diag, String channel) {
+    private PingHit tryPing(String sock, GuestHeal.Entry entry, StringBuilder diag, String channel) {
         try {
             Map<String, Object> resp = sendTo(sock, GuestAgentServer.request("ping"), PING_TIMEOUT_MS);
             String guest = Json.str(resp, "guestPackage", "");
@@ -251,24 +270,25 @@ public final class GuestBridge implements AgentLoop.Controller {
                             : " 接受（" + accept + "）");
             }
             if (accept != null) {
+                PingHit hit = new PingHit();
+                hit.sock = sock;
+                hit.score = GuestHeal.pingScore(targetPkg, activityPkg, process)
+                        + ("包名socket".equals(channel) ? 5 : 0);
                 Object mba = resp.get("mainBeatAgeMs");
-                lastMainBeatAgeMs = mba instanceof Number ? ((Number) mba).longValue() : -1;
-                lastPingInfo = "pid=" + Json.integer(resp, "pid", entry == null ? 0 : entry.pid)
+                hit.mainBeatAgeMs = mba instanceof Number ? ((Number) mba).longValue() : -1;
+                hit.info = "pid=" + Json.integer(resp, "pid", entry == null ? 0 : entry.pid)
                         + " process=" + process + " 通道=" + channel
-                        + " 主线程心跳年龄=" + lastMainBeatAgeMs + "ms";
-                // ping 通但主线程停滞 = ANR 嫌疑，诊断明示（非冻结）
+                        + " 主线程心跳年龄=" + hit.mainBeatAgeMs + "ms";
                 com.lucian.agentcontainer.harness.FreezerLogic.Result fr =
                         com.lucian.agentcontainer.harness.FreezerLogic.assess(
-                                true, 0, true, lastMainBeatAgeMs);
+                                true, 0, true, hit.mainBeatAgeMs);
                 if (fr.kind == com.lucian.agentcontainer.harness.FreezerLogic.Kind.MAIN_BLOCKED) {
-                    lastFreezerNote = fr.describe();
+                    hit.freezerNote = fr.describe();
                     synchronized (diag) {
-                        diag.append("\n  [freezer/ANR] ").append(lastFreezerNote);
+                        diag.append("\n  [freezer/ANR] ").append(hit.freezerNote);
                     }
-                } else {
-                    lastFreezerNote = "";
                 }
-                return sock;
+                return hit;
             }
         } catch (Exception ex) {
             synchronized (diag) {
@@ -307,7 +327,14 @@ public final class GuestBridge implements AgentLoop.Controller {
         }
         diag.append("\n  [广播] 探活回复 socket=").append(found[0]);
         if (found[0] == null) return null;
-        return tryPing(found[0], null, diag, "广播");
+        PingHit hit = tryPing(found[0], null, diag, "广播");
+        if (hit != null) {
+            lastPingInfo = hit.info;
+            lastMainBeatAgeMs = hit.mainBeatAgeMs;
+            lastFreezerNote = hit.freezerNote;
+            return hit.sock;
+        }
+        return null;
     }
 
     private GuestHeal.Ops healOps() {
@@ -463,8 +490,21 @@ public final class GuestBridge implements AgentLoop.Controller {
      * 不高频重试，隔 AnrLogic 建议间隔只重试一次。
      */
     @Override public String snapshot() throws Exception {
+        // v0.4.17 G6：转译/ABI 形态 guest 首帧预算放宽（冷启动初始化慢）
+        long budget = 4200;
+        try {
+            com.lucian.agentcontainer.harness.GuestState.Entry st =
+                    GuestApps.states(ctx).get(targetPkg);
+            if (st != null && st.abi
+                    == com.lucian.agentcontainer.harness.GuestState.State.TRANSLATED)
+                budget = 12000;
+        } catch (Throwable ignored) {}
+        return snapshotWithBudget(budget);
+    }
+
+    /** 指定首帧预算的 snapshot（open_url 等上层轮询用小预算，防嵌套相乘）。 */
+    public String snapshotWithBudget(long budgetMs) throws Exception {
         long start = System.currentTimeMillis();
-        long budgetMs = 4200;
         int attempt = 0;
         while (true) {
             attempt++;
@@ -591,15 +631,22 @@ public final class GuestBridge implements AgentLoop.Controller {
             boolean armOnly = false;
             com.lucian.agentcontainer.harness.GuestState.Entry st =
                     GuestApps.states(ctx).get(targetPkg);
-            if (st != null && (st.state
+            if (st != null && st.abi
+                    == com.lucian.agentcontainer.harness.GuestState.State.BITNESS) {
+                return "\n[攻坚区分] App native 库加载失败（已证实）。只有 32 位"
+                        + "（armeabi-v7a）库、宿主 64 位进程加载不了，不是转译慢；"
+                        + "需该 App 64 位包或真机，snapshot 重试无意义。";
+            }
+            if (st != null && (st.abi
                     == com.lucian.agentcontainer.harness.GuestState.State.TRANSLATED
-                    || st.state
+                    || st.abi
                     == com.lucian.agentcontainer.harness.GuestState.State.ABI_WARN)) {
                 armOnly = true;
             }
             String ui = uiKind;
             if (ui == null && noReturnKind != null) {
-                ui = "MAIN_TIMEOUT".equals(noReturnKind) ? "ANR_SUSPECT" : "EMPTY_TREE";
+                // v0.4.17 G3：NoReturnKind 原样传入，不再全压成 EMPTY_TREE
+                ui = "MAIN_TIMEOUT".equals(noReturnKind) ? "ANR_SUSPECT" : noReturnKind;
             }
             com.lucian.agentcontainer.harness.SnapshotDiag.UiBlock block =
                     com.lucian.agentcontainer.harness.SnapshotDiag.classifyUiBlock(
@@ -763,6 +810,24 @@ public final class GuestBridge implements AgentLoop.Controller {
             case "reload":
                 return clickBrowserCandidate(
                         com.lucian.agentcontainer.harness.BrowserSkill.RELOAD_DESCS, "刷新");
+            case "tabs":
+                return browserTabs(a.text);
+            case "download":
+                return browserDownload();
+            case "fill_form": {
+                Map<String, Object> req = GuestAgentServer.request("input");
+                req.put("index", a.index);
+                req.put("id", a.id);
+                req.put("text", a.text);
+                Map<String, Object> resp = send(req);
+                if (!Json.bool(resp, "ok", false)) return "失败：" + Json.str(resp, "error", "未知");
+                return String.valueOf(resp.get("result"))
+                        + "（外壳表单字段；网页表单自绘不在控件树，密码框不自动填）";
+            }
+            case "install_apk":
+            case "download_apk":
+                return "失败：install_apk 须经官方来源校验流程（/装入 <App名>），"
+                        + "不直接按任意 URL 装入：" + a.uri;
             default:
                 return "失败：不支持的动作 " + a.type;
         }
@@ -776,47 +841,135 @@ public final class GuestBridge implements AgentLoop.Controller {
      * 欢迎页自动点「不使用账号/No thanks」跳过（不登录）后重开网址；
      * 以 omnibox 域名/错误页特征为判定证据，不口头声称打开成功。
      */
+    /** 预置 Chrome 首启完成偏好到 guest 数据目录并停 guest 使其重读；
+     *  已预置则不动（不反复杀进程）。返回日志片段，失败如实报不阻断。 */
+    private String seedChromeFirstRunPrefs() {
+        try {
+            File prefs = new File(guestDataDir(targetPkg),
+                    "shared_prefs/com.android.chrome_preferences.xml");
+            String xml = "";
+            if (prefs.isFile())
+                xml = new String(java.nio.file.Files.readAllBytes(prefs.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            if (xml.contains("name=\"first_run_flow\" value=\"true\"")) return "";
+            prefs.getParentFile().mkdirs();
+            String merged = com.lucian.agentcontainer.harness.BrowserSkill
+                    .mergeFirstRunPrefs(xml);
+            java.nio.file.Files.write(prefs.toPath(),
+                    merged.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            Engine.stop(targetPkg);
+            Thread.sleep(1200);
+            return "已预置 Chrome 首启偏好 first_run_flow=true 并重启 guest（不登录）";
+        } catch (Exception e) {
+            return "Chrome 首启偏好预置失败：" + e.getMessage();
+        }
+    }
+
     private String openUrlAndJudge(String url) throws Exception {
+        // BAL 防护：宿主无可见窗口时虚拟 LauncherActivity 启动被系统拦截
+        // （Background activity launch blocked，实测 guest 永不起来）。
+        // 先把 Agent 页拉前台再发深链接，guest 随后盖在其上。
+        try {
+            android.content.Intent front = new android.content.Intent(
+                    ctx, com.lucian.agentcontainer.AgentActivity.class);
+            front.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            ctx.startActivity(front);
+            Thread.sleep(900);
+        } catch (Exception ignored) {}
         StringBuilder log = new StringBuilder();
+        if (com.lucian.agentcontainer.harness.BrowserSkill.isChromeFamily(targetPkg)) {
+            String seeded = seedChromeFirstRunPrefs();
+            if (!seeded.isEmpty()) log.append(seeded).append("；");
+        }
+        long deadline = System.currentTimeMillis() + 150000;
         for (int round = 0; round < 3; round++) {
+            if (System.currentTimeMillis() > deadline)
+                return log + "失败：open_url 全局截止 150s 已到，snapshot 确认当前页";
             String r = Engine.openDeepLinkIn(ctx, targetPkg, url);
             if (r.startsWith("深链接打开失败")) return "失败：" + r;
             log.append(r).append("；");
-            waitRegistered(15000);
+            if (!waitRegistered(15000))
+                log.append("等待注册超时（继续以 snapshot 判定为准）；");
             com.lucian.agentcontainer.harness.BrowserSkill.PageState st = null;
             for (int i = 0; i < 10; i++) {
+                if (System.currentTimeMillis() > deadline) break;
                 Thread.sleep(700);
-                snapshot();
+                snapshotWithBudget(0);
                 if (lastTree == null) continue;
                 st = com.lucian.agentcontainer.harness.BrowserSkill.classify(lastTree, lastActivity);
                 if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WEB
                         || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.ERROR_PAGE
                         || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WELCOME
-                        || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.DOWNLOAD_PROMPT) break;
+                        || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.DOWNLOAD_PROMPT
+                        || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.PERMISSION_PROMPT
+                        || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.SIGNIN_PROMPT
+                        || st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.TAB_SWITCHER) break;
             }
             if (st == null) return log + "失败：打开后读不到控件树，无法判定页面（"
                     + lastActivity + "），先 snapshot 看归因";
             log.append("页面判定：").append(st.describe()).append("；");
             if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WELCOME) {
                 Node skip = com.lucian.agentcontainer.harness.BrowserSkill.findWelcomeSkip(lastTree);
-                if (skip == null) return log + "失败：Chrome 欢迎页未找到不登录跳过项，"
-                        + "请手动点「不使用账号」后重试（不自动登录）";
-                String cr = clickNodeIndex(skip.index);
+                // spinner 阶段跳过项未物化：轮询等 native/policy/child 回调
+                // 最多 60s（skip FRE extra 正常应绕过，此为兜底），期间出现
+                // 跳过项即点、离开欢迎页即重开目标网址。
+                for (int w = 0; skip == null && w < 30
+                        && System.currentTimeMillis() < deadline; w++) {
+                    Thread.sleep(2000);
+                    snapshotWithBudget(0);
+                    if (lastTree == null) continue;
+                    com.lucian.agentcontainer.harness.BrowserSkill.PageState st2 =
+                            com.lucian.agentcontainer.harness.BrowserSkill.classify(
+                                    lastTree, lastActivity);
+                    if (st2.kind != com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WELCOME) {
+                        log.append("欢迎页等待后离开（").append(st2.describe()).append("）；");
+                        skip = null;
+                        break;
+                    }
+                    skip = com.lucian.agentcontainer.harness.BrowserSkill.findWelcomeSkip(lastTree);
+                    if (w == 29) log.append("欢迎页 spinner 等待 60s 仍无跳过项；");
+                }
+                if (skip == null) {
+                    // 已离开欢迎页则重开目标；仍在欢迎页如实失败
+                    com.lucian.agentcontainer.harness.BrowserSkill.PageState cur =
+                            lastTree == null ? null
+                            : com.lucian.agentcontainer.harness.BrowserSkill.classify(
+                                    lastTree, lastActivity);
+                    if (cur != null && cur.kind
+                            != com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WELCOME)
+                        continue;
+                    return log + "失败：Chrome 欢迎页未找到不登录跳过项（spinner 等待后仍无），"
+                            + "请手动点「不使用账号」后重试（不自动登录）";
+                }
+                String cr = clickNodeIdentity(skip);
                 log.append("欢迎页不登录跳过 #").append(skip.index)
                         .append("「").append(skip.text).append("」→").append(cr).append("；");
+                if (cr.startsWith("失败"))
+                    return log + "失败：欢迎页跳过点击失败（" + cr + "），snapshot 确认当前页";
                 Thread.sleep(1200);
                 continue; // 跳过后重开目标网址
             }
             if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.ERROR_PAGE)
                 return log + "失败：页面错误（" + st.evidence + "），网址 " + url
                         + " 未打开成功，检查网络/域名后重试";
-            String host = com.lucian.agentcontainer.harness.BrowserSkill.hostOf(url);
-            boolean hostHit = !host.isEmpty() && st.omniboxUrl.contains(
-                    host.startsWith("www.") ? host.substring(4) : host);
-            return log + (hostHit ? "已打开并判定为网页（omnibox 域名吻合）。"
-                    : "已发送打开，当前判定 " + st.kind + "（omnibox 未确认域名吻合，"
-                            + "snapshot/extract 再确认）。")
-                    + "下一步 extract 提取标题/链接/正文。";
+            if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.DOWNLOAD_PROMPT)
+                return log + "已打开但出现下载提示（未自动下载）：snapshot 确认后用 download 动作"
+                        + "经用户确认再点 Keep/仍然下载。";
+            if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.PERMISSION_PROMPT)
+                return log + "已打开但站点权限弹窗挡住（未自动允许/阻止）：snapshot 看弹窗，"
+                        + "由用户决定后 click Allow/Block。";
+            if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.SIGNIN_PROMPT)
+                return log + "已打开但出现登录提示（不自动登录）：可继续 extract 公开内容，"
+                        + "或由用户手动登录。";
+            if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.TAB_SWITCHER)
+                return log + "当前在标签切换界面，未确认目标网页打开：tabs 选标签或重开网址。";
+            boolean hostHit = com.lucian.agentcontainer.harness.BrowserSkill
+                    .hostMatches(st.omniboxUrl, url);
+            if (st.kind == com.lucian.agentcontainer.harness.BrowserSkill.PageKind.WEB && hostHit)
+                return log + "已打开并判定为网页（omnibox 域名精确吻合）。下一步 extract 提取标题/链接/正文。";
+            return log + "失败：未确认打开成功，当前判定 " + st.kind + "（omnibox="
+                    + st.omniboxUrl + "，与目标域名未精确吻合），snapshot/extract 再确认。";
         }
         return log + "失败：欢迎页跳过后仍未进入网页，snapshot 确认当前页";
     }
@@ -828,6 +981,117 @@ public final class GuestBridge implements AgentLoop.Controller {
         if (!Json.bool(resp, "ok", false)) return "失败：" + Json.str(resp, "error", "未知");
         Thread.sleep(700);
         return String.valueOf(resp.get("result"));
+    }
+
+    /** 带 id/text 身份复核的点击（树变化 index 漂移不点错）。 */
+    private String clickNodeIdentity(Node n) throws Exception {
+        Map<String, Object> req = GuestAgentServer.request("click");
+        req.put("index", n.index);
+        if (n.id != null && !n.id.isEmpty()) req.put("id", n.id);
+        String t = n.text == null || n.text.isEmpty() ? n.desc : n.text;
+        if (t != null && !t.isEmpty()) req.put("text", t);
+        Map<String, Object> resp = send(req);
+        if (!Json.bool(resp, "ok", false)) return "失败：" + Json.str(resp, "error", "未知");
+        Thread.sleep(700);
+        return String.valueOf(resp.get("result"));
+    }
+
+    /** tabs：点标签切换按钮判定界面；text=New tab 走菜单新标签。 */
+    private String browserTabs(String text) throws Exception {
+        snapshotWithBudget(0);
+        if (lastTree == null) return "失败：读不到控件树，无法操作标签";
+        if (text != null && (text.contains("New tab") || text.contains("新标签"))) {
+            Node menu = com.lucian.agentcontainer.harness.BrowserSkill.findByDesc(lastTree,
+                    com.lucian.agentcontainer.harness.BrowserSkill.MENU_DESCS);
+            if (menu == null) return "失败：找不到浏览器菜单按钮，无法新开标签";
+            clickNodeIdentity(menu);
+            snapshotWithBudget(0);
+            Node nt = lastTree == null ? null : lastTree.findByText("New tab");
+            if (nt == null && lastTree != null) nt = lastTree.findByText("新标签页");
+            if (nt == null) return "失败：菜单里找不到 New tab/新标签页，snapshot 看菜单实际文字";
+            String r = clickNodeIdentity(nt);
+            snapshotWithBudget(0);
+            com.lucian.agentcontainer.harness.BrowserSkill.PageState st = lastTree == null ? null
+                    : com.lucian.agentcontainer.harness.BrowserSkill.classify(lastTree, lastActivity);
+            return "新标签 → " + r + (st == null ? "" : "；页面判定：" + st.describe());
+        }
+        Node tab = com.lucian.agentcontainer.harness.BrowserSkill.findByDesc(lastTree,
+                com.lucian.agentcontainer.harness.BrowserSkill.TAB_SWITCHER_DESCS);
+        if (tab == null) return "失败：当前页找不到标签切换按钮（desc 候选 "
+                + String.join("/", com.lucian.agentcontainer.harness.BrowserSkill.TAB_SWITCHER_DESCS)
+                + "），先 snapshot 看工具栏";
+        String r = clickNodeIdentity(tab);
+        snapshotWithBudget(0);
+        com.lucian.agentcontainer.harness.BrowserSkill.PageState st = lastTree == null ? null
+                : com.lucian.agentcontainer.harness.BrowserSkill.classify(lastTree, lastActivity);
+        return "标签切换 → " + r + (st == null ? "" : "；页面判定：" + st.describe())
+                + "；snapshot 看标签列表，click 选标签，back 回网页";
+    }
+
+    /** Chrome 下载落盘候选目录：虚拟外部存储 Download（IO 重定向落点）、
+     *  guest 数据目录、宿主 Download（MediaStore 直写时）。 */
+    private java.util.List<File> downloadDirs() {
+        java.util.List<File> dirs = new java.util.ArrayList<>();
+        try {
+            File ext = ctx.getExternalFilesDir("blackbox");
+            if (ext != null) dirs.add(new File(ext, "storage/emulated/0/Download"));
+        } catch (Exception ignored) {}
+        dirs.add(new File(guestDataDir(targetPkg), "Download"));
+        dirs.add(new File(android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS).getAbsolutePath()));
+        return dirs;
+    }
+
+    private java.util.Map<String, Long> downloadSnapshot() {
+        java.util.Map<String, Long> m = new java.util.HashMap<>();
+        for (File d : downloadDirs()) {
+            File[] kids = d.listFiles();
+            if (kids != null) for (File k : kids)
+                if (k.isFile()) m.put(k.getAbsolutePath(), k.length());
+        }
+        return m;
+    }
+
+    /** download：下载提示确认后点击（动作本身已判危险、经用户确认），
+     *  前后目录差分定位落盘文件到容器数据目录并报路径+大小。 */
+    private String browserDownload() throws Exception {
+        snapshotWithBudget(0);
+        if (lastTree == null) return "失败：读不到控件树，无法确认下载提示";
+        Node hit = null;
+        for (String w : com.lucian.agentcontainer.harness.BrowserSkill.DOWNLOAD_CONFIRM_TEXTS) {
+            hit = lastTree.findByText(w);
+            if (hit != null && hit.clickable) break;
+            hit = null;
+        }
+        if (hit == null) return "失败：当前页无下载确认按钮（Keep/仍然下载/Download），"
+                + "先 open_url 打开下载链接出现提示后再 download；不自动下载";
+        java.util.Map<String, Long> before = downloadSnapshot();
+        String r = clickNodeIdentity(hit);
+        StringBuilder sb = new StringBuilder("下载确认点击「")
+                .append(hit.text.isEmpty() ? hit.desc : hit.text).append("」→ ").append(r);
+        // 轮询落盘（小文件秒级；大文件给 60s，.crdownload 视为进行中）
+        String located = null;
+        for (int i = 0; i < 30 && located == null; i++) {
+            Thread.sleep(2000);
+            java.util.Map<String, Long> now = downloadSnapshot();
+            for (java.util.Map.Entry<String, Long> e : now.entrySet()) {
+                Long was = before.get(e.getKey());
+                boolean fresh = was == null || e.getValue() > was;
+                if (fresh && !e.getKey().endsWith(".crdownload") && e.getValue() > 0)
+                    located = e.getKey() + "（" + e.getValue() + " B）";
+                else if (fresh && e.getKey().endsWith(".crdownload"))
+                    sb.append("\n下载进行中：").append(e.getKey())
+                      .append("（").append(e.getValue()).append(" B）");
+            }
+        }
+        if (located != null) sb.append("\n下载文件已定位：").append(located);
+        else {
+            sb.append("\n未在候选目录定位到新文件，候选：");
+            for (File d : downloadDirs()) sb.append("\n- ").append(d.getAbsolutePath())
+                    .append(d.exists() ? "" : "（不存在）");
+            sb.append("\nsnapshot 看下载进度/提示，完成后 list_guest_dir 复查");
+        }
+        return sb.toString();
     }
 
     /** 前进/刷新：工具栏或菜单候选 desc 定位；找不到如实失败并提示先开菜单。 */
@@ -864,13 +1128,21 @@ public final class GuestBridge implements AgentLoop.Controller {
     private String extractPage(String uriArg) throws Exception {
         String url = com.lucian.agentcontainer.harness.BrowserSkill.normalizeUrl(
                 uriArg == null ? "" : uriArg);
-        snapshot();
-        com.lucian.agentcontainer.harness.BrowserSkill.PageState st = lastTree == null ? null
-                : com.lucian.agentcontainer.harness.BrowserSkill.classify(lastTree, lastActivity);
+        // v0.4.17：带 uri 直接抓取，不被 guest 欢迎页/未启动拖住；无 uri 才读 omnibox
+        com.lucian.agentcontainer.harness.BrowserSkill.PageState st = null;
+        if (url == null) {
+            snapshotWithBudget(0);
+            st = lastTree == null ? null
+                    : com.lucian.agentcontainer.harness.BrowserSkill.classify(lastTree, lastActivity);
+        }
         StringBuilder head = new StringBuilder();
         if (st != null) head.append("Chrome 页面判定：").append(st.describe()).append("\n");
-        if (url == null && st != null && !st.omniboxUrl.isEmpty())
+        if (url == null && st != null && !st.omniboxUrl.isEmpty()) {
             url = com.lucian.agentcontainer.harness.BrowserSkill.normalizeUrl(st.omniboxUrl);
+            if (url != null && !st.omniboxUrl.contains("/"))
+                head.append("注：omnibox 只显示域名无完整路径，提取的是站点首页，"
+                        + "与当前页路径可能不同。\n");
+        }
         if (url == null) {
             return head + "失败：extract 无目标 URL（omnibox 读不到当前网址），"
                     + "先 open_url 打开网址，或 extract 带 uri。\n"

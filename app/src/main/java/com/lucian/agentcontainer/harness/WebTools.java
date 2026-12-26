@@ -88,6 +88,69 @@ public final class WebTools {
         return http("GET", url, null, null);
     }
 
+    public static final class DownloadResult {
+        public java.io.File file;
+        public String finalUrl = "";
+        public long size;
+    }
+
+    /**
+     * 官方 APK 下载到隔离区：https only、逐跳重定向复查域名白名单、
+     * 大小上限 600MB。hostAllowed 由调用方按官方注册表判定。
+     */
+    public static DownloadResult downloadOfficial(String url, java.io.File dst,
+            java.util.function.Predicate<String> hostAllowed) throws Exception {
+        return downloadOfficial(url, dst, hostAllowed, null);
+    }
+
+    /** mirrorAllowed：官方镜像重定向判定（首跳官方+https+同文件名），可空=严格白名单。 */
+    public static DownloadResult downloadOfficial(String url, java.io.File dst,
+            java.util.function.Predicate<String> hostAllowed,
+            java.util.function.Predicate<String> mirrorAllowed) throws Exception {
+        String cur = url;
+        for (int hop = 0; hop < 8; hop++) {
+            if (!cur.toLowerCase().startsWith("https://"))
+                throw new IllegalStateException("只允许 https 官方下载，拒绝：" + cur);
+            String host = new URL(cur).getHost();
+            if (hostAllowed != null && !hostAllowed.test(host)
+                    && !(hop > 0 && mirrorAllowed != null && mirrorAllowed.test(cur)))
+                throw new IllegalStateException("下载域名非官方（" + host + "），拒绝：" + cur);
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(60000);
+            conn.setRequestProperty("User-Agent", "AgentContainer/0.4 (Android)");
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = conn.getHeaderField("Location");
+                if (loc == null || loc.isEmpty())
+                    throw new IllegalStateException("重定向无 Location，HTTP " + code);
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            if (code < 200 || code >= 300)
+                throw new IllegalStateException("下载 HTTP " + code + "：" + cur);
+            dst.getParentFile().mkdirs();
+            long total = 0;
+            try (InputStream in = conn.getInputStream();
+                 java.io.FileOutputStream out = new java.io.FileOutputStream(dst)) {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 600L * 1024 * 1024) {
+                        out.close(); dst.delete();
+                        throw new IllegalStateException("下载文件超过 600MB 上限，已删除");
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            DownloadResult r = new DownloadResult();
+            r.file = dst; r.finalUrl = cur; r.size = total;
+            return r;
+        }
+        throw new IllegalStateException("重定向次数过多：" + url);
+    }
+
     public static String fetchUrl(String url) {
         try {
             if (!url.startsWith("http://") && !url.startsWith("https://")) return "失败：只支持 http/https 链接";
@@ -175,9 +238,24 @@ public final class WebTools {
         InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
         StringBuilder sb = new StringBuilder();
         if (in != null) {
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String charset = "UTF-8";
+            String ct = conn.getContentType();
+            if (ct != null) {
+                java.util.regex.Matcher cm = java.util.regex.Pattern
+                        .compile("charset=([A-Za-z0-9_\\-]+)").matcher(ct);
+                if (cm.find()) charset = cm.group(1);
+            }
+            java.nio.charset.Charset cs;
+            try { cs = java.nio.charset.Charset.forName(charset); }
+            catch (Exception e) { cs = StandardCharsets.UTF_8; }
+            long deadline = System.currentTimeMillis() + 60_000;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, cs))) {
                 char[] buf = new char[8192]; int n;
-                while ((n = r.read(buf)) > 0 && sb.length() < 512 * 1024) sb.append(buf, 0, n);
+                while ((n = r.read(buf)) > 0 && sb.length() < 512 * 1024) {
+                    sb.append(buf, 0, n);
+                    if (System.currentTimeMillis() > deadline)
+                        throw new IllegalStateException("抓取超时（60s 总时限）：" + url);
+                }
             }
         }
         if (code < 200 || code >= 300) throw new IllegalStateException("HTTP " + code + "：" + clip(sb.toString(), 300));

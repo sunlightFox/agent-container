@@ -1,12 +1,21 @@
 pluginManagement {
     repositories {
-        maven { url 'file:///home/hatch/workspace/agent-container-v02/work/local-maven' }
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+        // 本地离线仓（存在才加，对外分发不依赖）：本机无外网时用预置 local-maven
+        def localMaven = new File(rootDir, '../local-maven')
+        if (localMaven.isDirectory()) maven { url localMaven.toURI() }
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven { url 'file:///home/hatch/workspace/agent-container-v02/work/local-maven' }
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' } // FreeReflection
+        def localMaven = new File(rootDir, '../local-maven')
+        if (localMaven.isDirectory()) maven { url localMaven.toURI() }
     }
 }
 rootProject.name = "NewBlackbox"

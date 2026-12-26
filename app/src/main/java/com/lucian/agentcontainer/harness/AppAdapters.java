@@ -127,6 +127,70 @@ public final class AppAdapters {
                         + "绝不点登录/同步）→ extract 提取标题/链接/正文 → open_url 跳链接；"
                         + "web_search 搜索、swipe 滚动、back/forward/reload、tabs 看标签、"
                         + "表单 snapshot 找字段 input、下载/提交需确认。动作目录见 BrowserSkill.catalog。"));
+        // v0.4.17 G9：补齐 12 App 其余 6 家（候选以 snapshot 为准）
+        add(new Adapter("com.sankuai.meituan", "美团",
+                new String[]{"首页", "视频", "消息", "我的", "外卖", "团购"},
+                new String[]{"搜索", "搜索商家、商品"},
+                new String[]{"search", "et_search", "search_edit"},
+                new String[]{"发布", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "一键登录", "登录后查看",
+                        "请先登录", "同意并登录", "登录/注册"},
+                "商家/商品卡多为自绘列表，地图与活动页多为 WebView；价格以控件文字为准。",
+                "按文字定位 tab；搜索先点入口再输入；下单/支付危险动作需确认；定位权限弹窗如实报告。"));
+        add(new Adapter("com.jingdong.app.mall", "京东",
+                new String[]{"首页", "分类", "购物车", "我的", "逛"},
+                new String[]{"搜索", "搜索商品", "京东搜索"},
+                new String[]{"search", "et_search", "search_edit"},
+                new String[]{"发布", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "密码登录", "一键登录",
+                        "登录后查看", "请先登录", "同意并登录", "登录/注册"},
+                "商品详情多为 WebView/自绘；首启 PrivacyActivity 隐私页挡住时不自动同意。",
+                "隐私页由用户决定同意；按文字定位 tab；搜索点入口输入提交；下单/支付需确认。"));
+        add(new Adapter("com.autonavi.minimap", "高德地图",
+                new String[]{"首页", "附近", "消息", "我的", "路线", "导航"},
+                new String[]{"搜索", "搜索地点", "搜地点、公交、地铁"},
+                new String[]{"search", "et_search", "search_edit"},
+                new String[]{"发布", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "一键登录", "登录后查看",
+                        "请先登录", "同意并登录", "登录/注册"},
+                "地图画面为自绘 Surface，道路/标注文字不在控件树；CpuArchErrorActivity 为架构终局页。",
+                "靠搜索框与叠加层控件操作，地图画面不编造；架构错误页等首帧无意义，如实归因。"));
+        add(new Adapter("com.netease.cloudmusic", "网易云音乐",
+                new String[]{"发现", "播客", "我的", "关注", "云村"},
+                new String[]{"搜索", "搜索歌曲、歌手"},
+                new String[]{"search", "et_search", "search_edit"},
+                new String[]{"发布", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "一键登录", "登录后查看",
+                        "请先登录", "同意并登录", "登录/注册"},
+                "播放器与歌词多为自绘；控件树能到歌单/歌曲列表原生控件。",
+                "按文字定位 tab；搜索点入口输入；播放靠叠加层控件，歌词读不到如实说明。"));
+        add(new Adapter("com.hpbr.bosszhipin", "BOSS直聘",
+                new String[]{"职位", "公司", "消息", "我的", "推荐"},
+                new String[]{"搜索", "搜索职位、公司"},
+                new String[]{"search", "et_search", "search_edit"},
+                new String[]{"发布", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "一键登录", "登录后查看",
+                        "请先登录", "同意并登录", "登录/注册", "求职者登录"},
+                "职位列表原生控件为主，详情可能 WebView；注册超时多为冷启动慢而非冻结。",
+                "按文字定位 tab；搜索点入口输入；投递/沟通发送类危险动作需确认，不绕登录。"));
+        add(new Adapter("com.taobao.idlefish", "闲鱼",
+                new String[]{"首页", "会玩", "消息", "我的", "卖闲置"},
+                new String[]{"搜索", "搜索宝贝"},
+                new String[]{"search", "et_search", "search_edit", "search_input"},
+                new String[]{"发布", "发闲置", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "密码登录", "一键登录",
+                        "登录后查看", "请先登录", "同意并登录", "登录/注册"},
+                "商品卡自绘列表，图片内文字不在树；多进程抢答时以主进程页面为准。",
+                "按文字定位 tab；搜索点入口输入提交；发布/下单/支付需确认。"));
+        add(new Adapter("com.tencent.mm", "微信",
+                new String[]{"微信", "通讯录", "发现", "我"},
+                new String[]{"搜索"},
+                new String[]{"search", "et_search"},
+                new String[]{"发表", "＋", "+"},
+                new String[]{"手机号登录", "验证码登录", "微信登录", "登录后查看",
+                        "请先登录", "同意并登录", "登录/注册"},
+                "聊天与朋友圈多为自绘/WebView；不绕登录/验证码/风控。",
+                "只在用户已登录前提下按控件操作；发送类危险动作需确认。"));
     }
 
     private static void add(Adapter a) { BY_PKG.put(a.pkg, a); }
@@ -312,22 +376,20 @@ public final class AppAdapters {
      * 找不到返回 null（调用方走回车键提交）。
      */
     public static Node findSubmitButton(Node root) {
+        // v0.4.16：先 v2（id 优先、排除入口/伪框）；v2 无果再退旧通用
+        // 精确文字（确定/前往/Search），兼容非淘宝 App 的提交按钮。
+        Node v2 = SearchPrep.findSubmitV2(root);
+        if (v2 != null) return v2;
         if (root == null) return null;
         List<Node> flat = new ArrayList<>();
         flatten(root, flat);
-        for (String w : SUBMIT_TEXTS) {
+        for (String w : new String[]{"Search", "确定", "前往"}) {
             for (Node n : flat) {
                 if (!n.visible || !n.clickable || n.editable) continue;
                 String t = n.text == null ? "" : n.text.trim();
                 String d = n.desc == null ? "" : n.desc.trim();
                 if (t.equals(w) || d.equals(w)) return n;
             }
-        }
-        for (Node n : flat) {
-            if (!n.visible || !n.clickable || n.editable) continue;
-            String id = n.id == null ? "" : n.id.toLowerCase();
-            String t = n.text == null ? "" : n.text;
-            if (id.contains("search") && t.contains("搜索")) return n;
         }
         return null;
     }
@@ -414,13 +476,9 @@ public final class AppAdapters {
 
     /** 输入后验证：可输入控件文字是否已含关键词（setText 回显证据）。 */
     public static boolean editableContains(Node root, String keyword) {
-        if (root == null || keyword == null || keyword.isEmpty()) return false;
-        List<Node> flat = new ArrayList<>();
-        flatten(root, flat);
-        for (Node n : flat) {
-            if (n.editable && n.text != null && n.text.contains(keyword)) return true;
-        }
-        return false;
+        // v0.4.16 v2：只认真输入框或 searchEdit 伪框，任意 id 含 edit
+        // 的按钮不再假回显。
+        return SearchPrep.editableContainsV2(root, keyword);
     }
 
     /**
@@ -429,26 +487,10 @@ public final class AppAdapters {
      * id 含 search、desc/hint 含搜索、宽度大、bounds 在上半屏。
      */
     public static Node findEditable(Node root) {
-        if (root == null) return null;
-        List<Node> flat = new ArrayList<>();
-        flatten(root, flat);
-        Node best = null; int bestScore = -1;
-        for (Node n : flat) {
-            if (!n.visible || !n.editable || !n.enabled) continue;
-            int score = 0;
-            if (n.cls != null && n.cls.contains("EditText")) score += 4;
-            String id = n.id == null ? "" : n.id.toLowerCase();
-            if (id.contains("search")) score += 4;
-            String d = (n.desc == null ? "" : n.desc) + (n.text == null ? "" : n.text);
-            if (d.contains("搜索")) score += 3;
-            int w = n.bounds == null ? 0 : n.bounds[2] - n.bounds[0];
-            int h = n.bounds == null ? 0 : n.bounds[3] - n.bounds[1];
-            if (w > 200) score += 2; else if (w > 0 && w < 60) score -= 2;
-            if (h > 0 && h < 24) score -= 2;
-            if (n.bounds != null && n.bounds[1] >= 0 && n.bounds[1] < 600) score += 1;
-            if (score > bestScore) { bestScore = score; best = n; }
-        }
-        return best;
+        // v0.4.16 v2：真 EditText 分层恒优先于伪输入框（修 v0.4.15
+        // 伪框 13 分压真框 11 分、真点进编辑态后永远选不回真框）；
+        // bounds 全 0 伪框可识别；密码/验证码框排除。
+        return SearchPrep.findEditableV2(root);
     }
 
     /**

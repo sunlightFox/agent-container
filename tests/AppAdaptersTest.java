@@ -21,7 +21,7 @@ public class AppAdaptersTest {
 
     public static void main(String[] args) {
         // 五 App 齐全
-        check("seven adapters incl chrome", AppAdapters.all().size() == 7);
+        check("fourteen adapters incl chrome+wechat", AppAdapters.all().size() == 14);
         check("xhs", AppAdapters.forPackage("com.xingin.xhs").name.equals("小红书"));
         check("bili", AppAdapters.forPackage("tv.danmaku.bili") != null);
         check("weibo", AppAdapters.forPackage("com.sina.weibo") != null);

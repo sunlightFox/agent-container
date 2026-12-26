@@ -27,7 +27,9 @@ public final class UiDiag {
         OPAQUE_SURFACE("自绘不透明页面"),
         NO_ACTIVITY("无 Activity"),
         EMPTY_TREE("控件树为空"),
-        ANR_SUSPECT("ANR 嫌疑");
+        ANR_SUSPECT("ANR 嫌疑"),
+        ARCH_ERROR("架构不兼容终局页"),
+        PRIVACY_PAGE("隐私页");
 
         public final String label;
         Kind(String label) { this.label = label; }
@@ -99,6 +101,20 @@ public final class UiDiag {
                             + "先 /打开 重拉到前台再 snapshot；仍无 Activity 看启动日志归因"
                             + "（转译/native 加载/引擎）。",
                     true);
+        }
+        // v0.4.17 G7：Activity 语义终局特征，不等永远不会来的首帧
+        String actLow = activity.toLowerCase();
+        if (actLow.contains("cpuarch") || actLow.contains("archerror")
+                || actLow.contains("architectureerror")) {
+            return new Result(Kind.ARCH_ERROR,
+                    "当前页 " + activity + " 是 App 自身架构校验终局页：guest ABI/native "
+                            + "形态与 App 预期不符，等首帧无意义。记录装入 ABI 判定，"
+                            + "真机或同 ABI 包可绕开。", false);
+        }
+        if (actLow.contains("privacy") && interesting < 40) {
+            return new Result(Kind.PRIVACY_PAGE,
+                    "当前页 " + activity + " 是隐私页 Activity（非弹窗）：是否同意由用户决定，"
+                            + "Agent 不自动同意；用户确认后点同意再 snapshot。", false);
         }
         if (nodeCount <= 0) {
             return new Result(Kind.EMPTY_TREE,

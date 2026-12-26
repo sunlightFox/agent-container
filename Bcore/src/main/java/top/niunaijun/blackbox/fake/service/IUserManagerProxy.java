@@ -44,6 +44,19 @@ public class IUserManagerProxy extends BinderInvocationStub {
         }
     }
 
+    // Chrome policy load calls getApplicationRestrictionsForUser(guestPkg, userId);
+    // unhooked it reaches system with guest pkg + host uid -> SecurityException
+    // "Only system may: get application restrictions for other user/app", which
+    // stalls/crashes FRE policy load. Rewrite to host pkg like the sibling hook.
+    @ProxyMethod("getApplicationRestrictionsForUser")
+    public static class GetApplicationRestrictionsForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            args[0] = BlackBoxCore.getHostPkg();
+            return method.invoke(who, args);
+        }
+    }
+
     @ProxyMethod("getProfileParent")
     public static class GetProfileParent extends MethodHook {
         @Override

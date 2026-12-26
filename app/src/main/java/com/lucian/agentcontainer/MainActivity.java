@@ -129,7 +129,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         if (!hasWallpaper) {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    new int[]{Color.rgb(24, 32, 54), Color.rgb(58, 44, 92), Color.rgb(16, 60, 66)});
+                    new int[]{Color.rgb(36, 54, 94), Color.rgb(58, 44, 92), Color.rgb(24, 40, 72)});
             wallpaper.setImageDrawable(g);
         }
         root.addView(wallpaper, new FrameLayout.LayoutParams(-1, -1));
@@ -139,10 +139,10 @@ public class MainActivity extends Activity {
         root.addView(shade, new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout col = Ui.col(this);
-        col.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 10));
+        col.setPadding(Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 12));
 
         LinearLayout status = Ui.row(this);
-        clock = Ui.text(this, "", 15, Color.WHITE, true);
+        clock = Ui.text(this, "", 25, Color.WHITE, true);
         status.addView(clock);
         View spacer = new View(this);
         status.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
@@ -155,6 +155,8 @@ public class MainActivity extends Activity {
 
         searchBox = new EditText(this);
         searchBox.setHint("搜索容器内应用");
+        searchBox.setBackground(Ui.round(Color.argb(235, 255, 255, 255), 18, this));
+        searchBox.setTextColor(Ui.INK);
         searchBox.setSingleLine(true);
         searchBox.setTextSize(14);
         searchBox.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
@@ -312,12 +314,12 @@ public class MainActivity extends Activity {
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10));
         FrameLayout iconBox = new FrameLayout(this);
-        int size = Ui.dp(this, 56);
+        int size = Ui.dp(this, 64);
         if (isAgent) {
             TextView star = Ui.text(this, "✦", 30, Color.WHITE, true);
             star.setGravity(Gravity.CENTER);
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    new int[]{Color.rgb(99, 102, 241), Color.rgb(168, 85, 247), Color.rgb(236, 72, 153)});
+                    new int[]{Color.rgb(108, 92, 231), Color.rgb(217, 119, 87)});
             g.setCornerRadius(Ui.dp(this, romCorner()));
             star.setBackground(g);
             iconBox.addView(star, new FrameLayout.LayoutParams(size, size));
@@ -517,35 +519,12 @@ public class MainActivity extends Activity {
     }
 
     private void cloneDialog() {
-        // 勾选多选才引用克隆，未选不进容器（取消自动镜像全部）
-        List<ApplicationInfo> user = GuestApps.cloneCandidates(this);
-        String[] labels = new String[user.size()];
-        boolean[] checked = new boolean[user.size()];
-        java.util.Set<String> already = GuestApps.cloneRefs(this).keySet();
-        for (int i = 0; i < user.size(); i++) {
-            labels[i] = user.get(i).loadLabel(getPackageManager())
-                    + "（" + user.get(i).packageName + "）"
-                    + (already.contains(user.get(i).packageName) ? " · 已在容器" : "");
-            checked[i] = already.contains(user.get(i).packageName);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("勾选要克隆进容器的应用（引用真机包不复制，数据独立；未选不进）")
-                .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton("克隆所选", (d, w) -> {
-                    java.util.List<ApplicationInfo> sel = new java.util.ArrayList<>();
-                    for (int i = 0; i < user.size(); i++)
-                        if (checked[i] && !already.contains(user.get(i).packageName))
-                            sel.add(user.get(i));
-                    if (sel.isEmpty()) { toast("未勾选新应用，未克隆任何 App"); return; }
-                    background(() -> {
-                        StringBuilder sb = new StringBuilder();
-                        for (ApplicationInfo a : sel)
-                            sb.append(GuestApps.installCloneRef(this, a)).append("\n");
-                        return sb.toString().trim();
-                    });
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        ClonePickerDialog.show(this, sel -> background(() -> {
+            StringBuilder sb = new StringBuilder();
+            for (ApplicationInfo a : sel)
+                sb.append(GuestApps.installCloneRef(this, a)).append("\n");
+            return sb.toString().trim();
+        }), this::toast);
     }
 
     private void catalogDialog(String pkg) {

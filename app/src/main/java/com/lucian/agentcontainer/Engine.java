@@ -181,7 +181,10 @@ public final class Engine {
             if (ok) return null;
             Object msg = r.getClass().getField("msg").get(r);
             return msg == null ? "未知错误" : msg.toString();
-        } catch (Throwable ignored) { return null; }
+        } catch (Throwable t) {
+            // v0.4.16 反射校验失败不再假成功
+            return "引擎结果校验失败：" + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
     }
 
     /** 在指定 guest 内打开深链接（v0.4.11 Chrome open_url：VIEW 限定包名，
@@ -190,6 +193,14 @@ public final class Engine {
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri));
             if (pkg != null && !pkg.isEmpty()) i.setPackage(pkg);
+            // Chrome 家族带官方 skip FRE extra：欢迎页 spinner 在 guest 内
+            // 等 policy/child 回调可能永不返回；跳过 FRE 不登录不同步。
+            if (com.lucian.agentcontainer.harness.BrowserSkill.isChromeFamily(pkg)) {
+                i.putExtra(com.lucian.agentcontainer.harness.BrowserSkill.SKIP_FRE_EXTRA, true);
+                // 显式 Main 入口：隐式 VIEW 在 guest PM 可能直达 FirstRunActivity
+                // 绕过 ChromeTabbedActivity 的 FRE 检查（含 skip extra 判定）。
+                i.setClassName(pkg, "com.google.android.apps.chrome.Main");
+            }
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             call("startActivity", new Class<?>[]{Intent.class, int.class}, i, USER_ID);
             AppLog.log("打开深链接 " + uri + " in " + pkg);

@@ -99,6 +99,23 @@ public final class GuestHeal {
     }
 
     /**
+     * 多进程 ping 评分（v0.4.12 物理机实测）：guest 常有子进程
+     * （淘宝第二进程/美团 :PinProcess/高德 :installerror）也注册 Agent
+     * 服务，旧版并行 ping 首个接受即返回，子进程抢答后 snapshot 报
+     * 「当前进程无 Activity」而主进程明明有页面。现收集全部候选按分选：
+     * 有当前 Activity 的进程最高，其次主进程（进程名==包名），子进程最低。
+     */
+    public static int pingScore(String targetPkg, String activityPkg, String process) {
+        int score = 0;
+        if (targetPkg != null && targetPkg.equals(activityPkg)) score += 100;
+        if (process != null && targetPkg != null) {
+            if (process.equals(targetPkg)) score += 50;
+            else if (process.startsWith(targetPkg + ":")) score += 10;
+        }
+        return score;
+    }
+
+    /**
      * 候选排序：新鲜精确匹配优先（ts 新→旧）；其次过期但 10 分钟内的精确匹配
      * （v0.4.7：心跳可能因主线程忙/进程冻结停滞，ping 实测才是真相，不再一刀切排除）；
      * 其次新鲜的非宿主条目；宿主自身条目排除；同 socket 去重。
@@ -192,7 +209,9 @@ public final class GuestHeal {
             boolean known = guestPkg != null && !guestPkg.isEmpty()
                     && !guestPkg.equals(hostPkg);
             if (known && !pkg.isEmpty() && !guestPkg.equals(pkg)) continue;
-            fallback = i;
+            // v0.4.17 G5：guest 未知（=宿主）时不选残留他 guest 的 Activity
+            if (!known && !pkg.isEmpty() && hostPkg != null && !pkg.equals(hostPkg)) continue;
+            if (fallback < 0) fallback = i; // 全 paused 取第一个而非迭代序最后一个
             boolean p = paused != null && i < paused.length && paused[i];
             boolean st = stopped != null && i < stopped.length && stopped[i];
             if (!p && !st) return i;

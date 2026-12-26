@@ -427,6 +427,10 @@ public class IActivityManagerProxy extends ClassInvocationStub {
     public static class bindServiceInstance extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) throws Throwable {
+            // Chrome renderer launcher uses bindIsolatedService(instanceName="0");
+            // proxy service is non-isolated, system rejects instance names:
+            // "Can't use instance name '0' with non-isolated service". Drop it.
+            if (args.length > 6) args[6] = null;
             return BindServiceCommon(who,method,args,7);
         }
 

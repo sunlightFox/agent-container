@@ -34,6 +34,8 @@ public final class HarnessTools {
         public final Confirmer confirmer;
         public final StepListener steps;
         public volatile boolean stopped;
+        /** 无 Chrome 告知文本（ensureChrome 写入，命令结果首行带给用户）。 */
+        public volatile String provisionNotice = "";
         /** 本轮已实际执行的工具数（Koog 失败兜底防重复执行用）。 */
         public final java.util.concurrent.atomic.AtomicInteger toolExecutions =
                 new java.util.concurrent.atomic.AtomicInteger();
@@ -104,6 +106,14 @@ public final class HarnessTools {
             return env.run("guest_open_app", pkg, () -> {
                 String target = pkg == null || pkg.trim().isEmpty() ? env.targetPkg : pkg.trim();
                 if (target.isEmpty()) return "失败：未选择目标 App";
+                if (BrowserSkill.isBrowser(target)
+                        && !GuestApps.knownPackages(env.ctx).contains(target)) {
+                    com.lucian.agentcontainer.OfficialInstall.ChromeResult cr =
+                            com.lucian.agentcontainer.OfficialInstall.ensureChrome(env);
+                    if (cr.pkg == null) return cr.error;
+                    env.provisionNotice = cr.notice;
+                    target = cr.pkg;
+                }
                 env.targetPkg = target;
                 env.store.updateSession(env.sessionId, null, null, target, null);
                 return env.bridge().openAndWait(target);
@@ -156,6 +166,13 @@ public final class HarnessTools {
                 return sb.toString().trim();
             });
         }
+
+        @Tool @LLMDescription("经 Chrome 搜索某 App 官方 APK 并下载装入容器（只官方域名、校验包名与签名、装入前用户确认；无 Chrome 时先告知用户再自动装 Chrome）。参数 name 如 微信/Telegram/Firefox/Chrome")
+        public String install_official_app(@LLMDescription("App 名称") String name) {
+            return env.run("install_official_app", name,
+                    () -> com.lucian.agentcontainer.OfficialInstall
+                            .installKnownApp(env, name, false));
+        }
     }
 
     /**
@@ -168,6 +185,14 @@ public final class HarnessTools {
         if (pkg == null || pkg.trim().isEmpty()) return "失败：未选择目标 App";
         env.targetPkg = pkg.trim();
         Action a = Action.parse(actionJson);
+        if (BrowserSkill.isBrowser(env.targetPkg)
+                && !GuestApps.knownPackages(env.ctx).contains(env.targetPkg)) {
+            com.lucian.agentcontainer.OfficialInstall.ChromeResult cr =
+                    com.lucian.agentcontainer.OfficialInstall.ensureChrome(env);
+            if (cr.pkg == null) return cr.error;
+            env.provisionNotice = cr.notice;
+            env.targetPkg = cr.pkg;
+        }
         String targetText = "";
         try { targetText = env.bridge().peekTarget(a); } catch (Exception ignored) {}
         if (a.isDangerous(targetText)) {

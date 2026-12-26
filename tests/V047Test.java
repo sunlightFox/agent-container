@@ -56,7 +56,7 @@ public class V047Test {
                 && back.get("com.a").reason.contains("含管道") && back.get("com.a").ts == 123
                 && back.get("com.b").state == GuestState.State.ABI_WARN);
         check("state from install fail", GuestState.fromInstallResult("装入失败：x") == GuestState.State.INSTALL_FAILED);
-        check("state from abi warn", GuestState.fromInstallResult("装入完成（ABI 警告 BITNESS_MISMATCH：y）") == GuestState.State.ABI_WARN);
+        check("state from abi warn", GuestState.fromInstallResult("装入完成（ABI 警告 BITNESS_MISMATCH：y）") == GuestState.State.BITNESS);
         check("state from translated", GuestState.fromInstallResult("装入完成（ABI 警告 TRANSLATED：y）") == GuestState.State.TRANSLATED);
         check("state from ok", GuestState.fromInstallResult("装入完成：a.apk") == GuestState.State.OK);
         check("looks crashed", GuestState.looksCrashed("启动失败（无启动页面）") && !GuestState.looksCrashed("已启动：x"));
@@ -91,7 +91,7 @@ public class V047Test {
                 && AppAdapters.promptFor("com.taobao.taobao").contains("不要在首页搜索框直接 input"));
         check("taobao login wall", AppAdapters.detectLoginWall("com.taobao.taobao",
                 Arrays.asList("淘宝账号登录")) != null);
-        check("six adapters", AppAdapters.all().size() == 7);
+        check("fourteen adapters", AppAdapters.all().size() == 14);
 
         System.out.println("V047Test: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

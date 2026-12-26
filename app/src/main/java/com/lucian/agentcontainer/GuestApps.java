@@ -118,26 +118,49 @@ public final class GuestApps {
                 readable.add(f.exists() && f.canRead());
             }
             long vc = pi.getLongVersionCode();
+            // v0.4.16 base 不可读直接中文拒绝，不进引擎报误导文案
+            File baseFile = a.sourceDir == null ? null : new File(a.sourceDir);
+            if (baseFile == null || !baseFile.exists() || !baseFile.canRead()) {
+                String r = "克隆失败：" + a.packageName + " 宿主包文件不可读（"
+                        + a.sourceDir + "），无法引用克隆；确认 App 未被禁用/卸载后重试";
+                recordInstallResult(ctx, a.packageName, r);
+                AppLog.log("克隆 " + a.packageName + " -> " + r);
+                return r;
+            }
             com.lucian.agentcontainer.harness.CloneRef.Ref ref =
                     com.lucian.agentcontainer.harness.CloneRef.decide(
                             a.packageName, a.sourceDir, splits, readable,
                             vc, pi.lastUpdateTime);
-            java.util.Map<String, com.lucian.agentcontainer.harness.CloneRef.Ref> map =
-                    new java.util.LinkedHashMap<>(cloneRefs(ctx));
-            map.put(a.packageName, ref);
-            saveCloneRefs(ctx, map);
+            // v0.4.16 P0：引擎成功后才落引用记录/删旧副本；失败回滚，
+            // 不再残留「已在容器」预勾排除导致勾了报未勾选且无法重试。
             String r;
+            boolean ok;
             if (ref.isReference()) {
-                File oldCopy = new File(ctx.getFilesDir(), "guests/" + a.packageName + ".apk");
-                boolean removed = oldCopy.exists() && oldCopy.delete();
                 r = Engine.installClone(a.packageName);
+                ok = r.startsWith("克隆完成");
+                boolean removed = false;
+                if (ok) {
+                    File oldCopy = new File(ctx.getFilesDir(), "guests/" + a.packageName + ".apk");
+                    removed = oldCopy.exists() && oldCopy.delete();
+                }
+                int shared = a.sharedLibraryFiles == null ? 0 : a.sharedLibraryFiles.length;
                 r += "；克隆方式：引用宿主包不复制（sourceDir=" + a.sourceDir
                         + (splits.isEmpty() ? "" : "，split 引用 " + splits.size() + " 个")
+                        + "，共享库 " + shared + " 个，nativeLibraryDir=" + a.nativeLibraryDir
                         + "）；数据独立于宿主"
-                        + (removed ? "；已删除旧版 APK 副本" : "；容器内无 APK 副本");
+                        + (ok ? (removed ? "；已删除旧版 APK 副本" : "；容器内无 APK 副本")
+                              : "；装入失败未记录引用，可重新勾选重试");
             } else {
                 r = installApkFile(ctx, new File(a.sourceDir));
-                r += "；克隆方式：回退复制（" + ref.note + "）";
+                ok = r.startsWith("装入完成");
+                r += "；克隆方式：回退复制（" + ref.note + "）"
+                        + (ok ? "" : "；装入失败未记录引用，可重新勾选重试");
+            }
+            if (ok) {
+                java.util.Map<String, com.lucian.agentcontainer.harness.CloneRef.Ref> map =
+                        new java.util.LinkedHashMap<>(cloneRefs(ctx));
+                map.put(a.packageName, ref);
+                saveCloneRefs(ctx, map);
             }
             recordInstallResult(ctx, a.packageName, r);
             AppLog.log("克隆 " + com.lucian.agentcontainer.harness.CloneRef.describe(ref)
@@ -196,8 +219,13 @@ public final class GuestApps {
                         com.lucian.agentcontainer.harness.CloneRef.decide(ref.pkg, hostSrc,
                                 splits, readable, pi.getLongVersionCode(), pi.lastUpdateTime);
                 fresh.note = "宿主更新已同步（" + r + "）；" + fresh.note;
-                next.put(ref.pkg, fresh);
-                changed = true;
+                // v0.4.16 重装失败不保存 fresh，下次继续重试同步
+                if (r.startsWith("克隆完成")) {
+                    next.put(ref.pkg, fresh);
+                    changed = true;
+                } else {
+                    AppLog.log("宿主更新同步失败保留旧引用待重试：" + ref.pkg + " -> " + r);
+                }
                 recordInstallResult(ctx, ref.pkg, r);
             } else {
                 com.lucian.agentcontainer.harness.GuestState.Entry e = states(ctx).get(ref.pkg);
@@ -360,8 +388,9 @@ public final class GuestApps {
     }
 
     public static String installApkFile(Context ctx, File apk) {
-        saveGuestCopy(ctx, apk);
+        // v0.4.17：引擎成功后才存副本，失败不留孤儿副本冒充已在容器
         String r = Engine.installApk(apk);
+        if (r.startsWith("装入完成")) saveGuestCopy(ctx, apk);
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
             if (pi != null) recordInstallResult(ctx, pi.packageName, r);
@@ -381,11 +410,106 @@ public final class GuestApps {
         } catch (Exception e) { return "示范客人装入失败：" + e.getMessage(); }
     }
 
+    /** 已在容器内的包（文件装入 + 克隆引用），克隆对话框标注/预勾用。 */
+    public static java.util.Set<String> inContainerPackages(Context ctx) {
+        return new java.util.HashSet<>(knownPackages(ctx));
+    }
+
+    /** v0.4.16 已在容器但上次装入失败/宿主曾消失：允许勾选重试克隆，
+     * 不再被预勾排除报「未勾选新应用」。 */
+    public static boolean cloneRetryable(Context ctx, String pkg) {
+        com.lucian.agentcontainer.harness.GuestState.Entry e = states(ctx).get(pkg);
+        return e != null && (e.install
+                == com.lucian.agentcontainer.harness.GuestState.State.INSTALL_FAILED
+                || e.install == com.lucian.agentcontainer.harness.GuestState.State.HOST_GONE
+                || e.state == com.lucian.agentcontainer.harness.GuestState.State.INSTALL_FAILED
+                || e.state == com.lucian.agentcontainer.harness.GuestState.State.HOST_GONE);
+    }
+
+    /** 宿主已装包名（无 Chrome 三态判定用）。 */
+    public static List<String> hostPackages(Context ctx) {
+        List<String> out = new ArrayList<>();
+        try {
+            for (ApplicationInfo a : ctx.getPackageManager().getInstalledApplications(0))
+                out.add(a.packageName);
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** APK 签名证书 SHA-256 指纹（archive 或宿主已装包），无则空串。 */
+    public static String signerSha256Archive(Context ctx, File apk) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageArchiveInfo(
+                    apk.getAbsolutePath(),
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            return signerSha256(pi);
+        } catch (Throwable e) { return ""; }
+    }
+
+    public static String signerSha256Host(Context ctx, String pkg) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(pkg,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            return signerSha256(pi);
+        } catch (Throwable e) { return ""; }
+    }
+
+    private static String signerSha256(PackageInfo pi) {
+        try {
+            if (pi == null || pi.signingInfo == null) return "";
+            android.content.pm.Signature[] sigs = pi.signingInfo.hasMultipleSigners()
+                    ? pi.signingInfo.getApkContentsSigners()
+                    : pi.signingInfo.getSigningCertificateHistory();
+            if (sigs == null || sigs.length == 0) return "";
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable e) { return ""; }
+    }
+
+    public static String fileSha256(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable e) { return ""; }
+    }
+
     public static List<ApplicationInfo> cloneCandidates(Context ctx) {
+        // v0.4.12 物理机实测 bug：Chrome 在模拟器/许多真机是系统应用
+        // (FLAG_SYSTEM|UPDATED_SYSTEM_APP)，旧版只列第三方应用导致
+        // Chrome 根本无法勾选克隆。现纳入有桌面入口(MAIN/LAUNCHER)的
+        // 系统应用；无入口的系统组件仍不列，避免列表被系统服务淹没。
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        java.util.Set<String> launchable = new java.util.HashSet<>();
+        android.content.Intent main = new android.content.Intent(
+                android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+        for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(main,
+                    android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS))
+            if (ri.activityInfo != null) launchable.add(ri.activityInfo.packageName);
         List<ApplicationInfo> user = new ArrayList<>();
-        for (ApplicationInfo a : ctx.getPackageManager().getInstalledApplications(0))
-            if ((a.flags & ApplicationInfo.FLAG_SYSTEM) == 0
-                    && !a.packageName.equals(ctx.getPackageName())) user.add(a);
+        for (ApplicationInfo a : pm.getInstalledApplications(
+                    android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS
+                            | android.content.pm.PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS)) {
+            if (a.packageName.equals(ctx.getPackageName())) continue;
+            boolean system = (a.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (com.lucian.agentcontainer.harness.CloneRef.isCloneCandidate(
+                    system, launchable.contains(a.packageName))) user.add(a);
+        }
+        // label 预计算一次再排序（旧版比较器逐次 loadLabel O(n log n) 次资源加载）
+        java.util.Map<String, String> labels = new java.util.HashMap<>();
+        for (ApplicationInfo a : user) {
+            try { labels.put(a.packageName, String.valueOf(a.loadLabel(pm))); }
+            catch (Throwable e) { labels.put(a.packageName, a.packageName); }
+        }
+        user.sort((x, y) -> labels.getOrDefault(x.packageName, x.packageName)
+                .compareToIgnoreCase(labels.getOrDefault(y.packageName, y.packageName)));
         return user;
     }
 }

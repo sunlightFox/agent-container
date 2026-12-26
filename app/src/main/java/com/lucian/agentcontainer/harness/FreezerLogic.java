@@ -19,13 +19,16 @@ public final class FreezerLogic {
     /** 心跳周期 3s：超过 12s 没刷新视为停滞，超过 45s 且 ping 不通疑似冻结。 */
     public static final long HEARTBEAT_STALE_MS = 12_000;
     public static final long FROZEN_SUSPECT_MS = 45_000;
+    /** 心跳停滞超过 30 分钟：条目是上一会话遗留、进程早已退出，不是 freezer（v058 实测 27815s 误报）。 */
+    public static final long DEAD_STALE_MS = 30 * 60_000L;
 
     public enum Kind {
         OK("进程活跃"),
         STALE("心跳停滞"),
         FROZEN_SUSPECT("疑似被 freezer 冻结"),
         NO_ENTRY("无注册条目"),
-        MAIN_BLOCKED("主线程阻塞（非冻结）");
+        MAIN_BLOCKED("主线程阻塞（非冻结）"),
+        DEAD_STALE("注册条目陈旧（进程已退出，非冻结）");
 
         public final String label;
         Kind(String label) { this.label = label; }
@@ -63,6 +66,14 @@ public final class FreezerLogic {
             return new Result(Kind.NO_ENTRY,
                     "注册表无该 guest 条目：进程从未注册或已退出。经引擎拉起后等注册；"
                             + "拉起后仍无条目看启动崩溃归因（转译/引擎/App）。",
+                    true);
+        }
+        if (heartbeatAgeMs >= DEAD_STALE_MS) {
+            return new Result(Kind.DEAD_STALE,
+                    "注册条目心跳已停滞 " + (heartbeatAgeMs / 1000)
+                            + "s（超过 30 分钟）：这是上一会话遗留的陈旧条目，guest 进程早已退出，"
+                            + "不是 freezer 冻结。处置：经引擎重新拉起该 App 并等新注册；"
+                            + "拉起后仍无新条目按启动崩溃归因（转译/ABI/引擎），不要按冻结处置。",
                     true);
         }
         if (heartbeatAgeMs >= FROZEN_SUSPECT_MS) {
